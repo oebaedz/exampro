@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api } from './api';
+import { supabaseClient } from './supabaseClient';
 import type { AppSettings } from '../types/exam';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -83,6 +84,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     },
     [applyTheme],
   );
+
+  useEffect(() => {
+    if (!supabaseClient) return;
+    const client = supabaseClient;
+    const channel = client
+      .channel('exa-settings')
+      .on('broadcast', { event: 'settings:updated' }, ({ payload }) => {
+        const next = (payload as { settings?: AppSettings })?.settings;
+        if (next) {
+          setSettingsState(next);
+        }
+      })
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [setSettingsState]);
 
   return (
     <SettingsContext.Provider

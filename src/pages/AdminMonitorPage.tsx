@@ -110,7 +110,7 @@ export default function AdminMonitorPage() {
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             Progres pengerjaan, status koneksi, blokir pindah tab/aplikasi, dan skor
-            otomatis diperbarui seketika melalui WebSocket.
+            otomatis diperbarui seketika secara real-time.
           </p>
         </div>
 

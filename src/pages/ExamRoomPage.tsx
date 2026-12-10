@@ -13,10 +13,14 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { api, getWebSocketUrl } from '../lib/api';
+import { api } from '../lib/api';
+import {
+  connectStudentRealtime,
+  type StudentRealtimeHandle,
+} from '../lib/realtime';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
 import { useAppSettings } from '../lib/settingsContext';
-import type { AppSettings, Exam, OptionKey, StudentAttempt } from '../types/exam';
+import type { Exam, OptionKey, StudentAttempt } from '../types/exam';
 
 function formatRemainingTime(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
@@ -86,7 +90,7 @@ export default function ExamRoomPage() {
   );
   const [checkingUnlock, setCheckingUnlock] = useState(false);
 
-  const wsRef = useRef<WebSocket | null>(null);
+  const realtimeRef = useRef<StudentRealtimeHandle | null>(null);
   const autoSubmittedRef = useRef(false);
   const lastSwitchReportRef = useRef<number>(0);
   const mountedAtRef = useRef<number>(Date.now());
@@ -187,71 +191,40 @@ export default function ExamRoomPage() {
     return () => window.clearInterval(timer);
   }, [exam, attempt, handleSubmitExam]);
 
-  // WebSocket real-time progress + block/unblock/reset/settings sync
+  // Real-time progress + block/unblock/reset/settings sync (Supabase Realtime or local WS)
   useEffect(() => {
     if (!attempt?.id || !examId) return;
-    let closedByUser = false;
-    let reconnectTimer: number | undefined;
-
-    const connect = () => {
-      const ws = new WebSocket(getWebSocketUrl());
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'student:join',
-            attemptId: attempt.id,
-            examId,
-          }),
-        );
-      };
-
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data as string) as
-            | { type: 'attempt:blocked'; attempt: StudentAttempt }
-            | { type: 'attempt:unblocked'; attempt: StudentAttempt }
-            | { type: 'attempt:reset'; attemptId: string }
-            | { type: 'settings:updated'; settings: AppSettings };
-
-          if (msg.type === 'attempt:blocked') {
-            setAttempt(msg.attempt);
-            setIsBlocked(true);
-            setTabWarning(msg.attempt.tabSwitchCount);
-          } else if (msg.type === 'attempt:unblocked') {
-            setAttempt(msg.attempt);
-            setIsBlocked(false);
-          } else if (msg.type === 'attempt:reset') {
-            sessionStorage.removeItem(`scolaujian_attempt_${examId}`);
-            navigate('/', {
-              replace: true,
-              state: {
-                notice:
-                  'Sesi ujian Anda telah direset oleh pengawas. Silakan mulai ulang ujian jika diperlukan.',
-              },
-            });
-          } else if (msg.type === 'settings:updated') {
-            setSettingsState(msg.settings);
-          }
-        } catch {
-          // Ignore malformed WS message
-        }
-      };
-
-      ws.onclose = () => {
-        if (!closedByUser) {
-          reconnectTimer = window.setTimeout(connect, 2500);
-        }
-      };
-    };
-
-    connect();
+    const handle = connectStudentRealtime(attempt.id, examId, {
+      onBlocked: (nextAttempt) => {
+        setAttempt(nextAttempt);
+        setIsBlocked(true);
+        setTabWarning(nextAttempt.tabSwitchCount);
+      },
+      onUnblocked: (nextAttempt) => {
+        setAttempt(nextAttempt);
+        setIsBlocked(false);
+      },
+      onReset: () => {
+        sessionStorage.removeItem(`scolaujian_attempt_${examId}`);
+        navigate('/', {
+          replace: true,
+          state: {
+            notice:
+              'Sesi ujian Anda telah direset oleh pengawas. Silakan mulai ulang ujian jika diperlukan.',
+          },
+        });
+      },
+      onSettingsUpdated: (nextSettings) => {
+        setSettingsState(nextSettings);
+      },
+    });
+    realtimeRef.current = handle;
 
     return () => {
-      closedByUser = true;
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      wsRef.current?.close();
+      handle.cleanup();
+      if (realtimeRef.current === handle) {
+        realtimeRef.current = null;
+      }
     };
   }, [attempt?.id, examId, navigate, setSettingsState]);
 
@@ -277,14 +250,8 @@ export default function ExamRoomPage() {
         setIsBlocked(true);
       }
 
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'student:tab_switch',
-            attemptId: attempt.id,
-          }),
-        );
-      } else {
+      const sentViaSocket = realtimeRef.current?.sendTabSwitch();
+      if (!sentViaSocket) {
         void api
           .reportTabSwitch(attempt.id)
           .then((res) => {
@@ -344,17 +311,12 @@ export default function ExamRoomPage() {
       nextIndex: number,
     ) => {
       if (!attempt || isBlocked) return;
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'student:progress',
-            attemptId: attempt.id,
-            answers: nextAnswers,
-            doubtfulIds: nextDoubtful,
-            currentQuestionIndex: nextIndex,
-          }),
-        );
-      } else {
+      const sentViaSocket = realtimeRef.current?.sendProgress({
+        answers: nextAnswers,
+        doubtfulIds: nextDoubtful,
+        currentQuestionIndex: nextIndex,
+      });
+      if (!sentViaSocket) {
         void api
           .saveAttemptProgress(attempt.id, {
             answers: nextAnswers,

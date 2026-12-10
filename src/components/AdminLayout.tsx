@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -15,13 +15,12 @@ import {
 import {
   api,
   getStoredAdminCode,
-  getWebSocketUrl,
   setStoredAdminCode,
 } from '../lib/api';
+import { subscribeAdminRealtime } from '../lib/realtime';
 import { useAppSettings } from '../lib/settingsContext';
 import type {
   Exam,
-  ServerWsEvent,
   StudentAttempt,
   StudentParticipant,
 } from '../types/exam';
@@ -52,6 +51,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const [participants, setParticipants] = useState<StudentParticipant[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const onlineAttemptIdsRef = useRef<Set<string> | null>(null);
 
   const refreshAll = async () => {
     const [examRes, attRes, partRes] = await Promise.all([
@@ -60,7 +60,16 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
       api.getParticipants(),
     ]);
     setExams(examRes.exams);
-    setAttempts(attRes.attempts);
+    const onlineSet = onlineAttemptIdsRef.current;
+    setAttempts(
+      onlineSet
+        ? attRes.attempts.map((a) => ({
+            ...a,
+            isConnected:
+              a.status === 'in_progress' && onlineSet.has(a.id),
+          }))
+        : attRes.attempts,
+    );
     setParticipants(partRes.participants);
   };
 
@@ -85,78 +94,73 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
   useEffect(() => {
     if (!adminCode) return;
-    let closedByUser = false;
-    let reconnectTimer: number | undefined;
-    let ws: WebSocket | null = null;
-
-    const connect = () => {
-      ws = new WebSocket(getWebSocketUrl());
-
-      ws.onopen = () => {
-        setWsConnected(true);
-        ws?.send(JSON.stringify({ type: 'admin:join' }));
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data as string) as ServerWsEvent;
-          if (msg.type === 'monitor:init') {
-            setAttempts(msg.attempts);
-            setExams(msg.exams);
-            setParticipants(msg.participants);
-            if (msg.settings) setSettingsState(msg.settings);
-          } else if (
-            msg.type === 'attempt:updated' ||
-            msg.type === 'attempt:submitted'
-          ) {
-            setAttempts((prev) => {
-              const idx = prev.findIndex((a) => a.id === msg.attempt.id);
-              if (idx === -1) return [msg.attempt, ...prev];
-              const copy = [...prev];
-              copy[idx] = msg.attempt;
-              return copy;
-            });
-          } else if (msg.type === 'attempt:presence') {
-            setAttempts((prev) =>
-              prev.map((a) =>
-                a.id === msg.attemptId
-                  ? {
-                      ...a,
-                      isConnected: msg.isConnected,
-                      lastActiveAt: msg.lastActiveAt,
-                    }
-                  : a,
-              ),
-            );
-          } else if (msg.type === 'attempt:deleted') {
-            setAttempts((prev) => prev.filter((a) => a.id !== msg.attemptId));
-          } else if (msg.type === 'exam:updated') {
-            setExams(msg.exams);
-          } else if (msg.type === 'participants:updated') {
-            setParticipants(msg.participants);
-          } else if (msg.type === 'settings:updated') {
-            setSettingsState(msg.settings);
-          }
-        } catch {
-          // Ignore malformed frame
+    return subscribeAdminRealtime({
+      onConnectionChange: (connected) => {
+        setWsConnected(connected);
+      },
+      onMonitorInit: (data) => {
+        setAttempts(data.attempts);
+        setExams(data.exams);
+        setParticipants(data.participants);
+        if (data.settings) setSettingsState(data.settings);
+      },
+      onAttemptUpdated: (attempt) => {
+        const onlineSet = onlineAttemptIdsRef.current;
+        const normalized =
+          onlineSet && attempt.status === 'in_progress'
+            ? { ...attempt, isConnected: onlineSet.has(attempt.id) }
+            : attempt;
+        setAttempts((prev) => {
+          const idx = prev.findIndex((a) => a.id === normalized.id);
+          if (idx === -1) return [normalized, ...prev];
+          const copy = [...prev];
+          copy[idx] = normalized;
+          return copy;
+        });
+      },
+      onAttemptPresence: (attemptId, isConnected, lastActiveAt) => {
+        setAttempts((prev) =>
+          prev.map((a) =>
+            a.id === attemptId ? { ...a, isConnected, lastActiveAt } : a,
+          ),
+        );
+      },
+      onPresenceSync: (onlineIds) => {
+        onlineAttemptIdsRef.current = onlineIds;
+        setAttempts((prev) =>
+          prev.map((a) => ({
+            ...a,
+            isConnected: a.status === 'in_progress' && onlineIds.has(a.id),
+          })),
+        );
+      },
+      onAttemptDeleted: (attemptId) => {
+        setAttempts((prev) => prev.filter((a) => a.id !== attemptId));
+      },
+      onExamsUpdated: (nextExams) => {
+        if (nextExams) {
+          setExams(nextExams);
+        } else {
+          void api
+            .getAdminExams()
+            .then((res) => setExams(res.exams))
+            .catch(() => {});
         }
-      };
-
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!closedByUser) {
-          reconnectTimer = window.setTimeout(connect, 2500);
+      },
+      onParticipantsUpdated: (nextParticipants) => {
+        if (nextParticipants) {
+          setParticipants(nextParticipants);
+        } else {
+          void api
+            .getParticipants()
+            .then((res) => setParticipants(res.participants))
+            .catch(() => {});
         }
-      };
-    };
-
-    connect();
-
-    return () => {
-      closedByUser = true;
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      ws?.close();
-    };
+      },
+      onSettingsUpdated: (nextSettings) => {
+        setSettingsState(nextSettings);
+      },
+    });
   }, [adminCode, setSettingsState]);
 
   async function handleLogin(e: FormEvent) {
