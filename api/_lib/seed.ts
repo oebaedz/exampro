@@ -8,10 +8,13 @@ import type {
 
 export interface StoreState {
   settings: AppSettings;
+  adminPasscode?: string;
   participants: StudentParticipant[];
   exams: Exam[];
   attempts: StudentAttempt[];
 }
+
+export const DEFAULT_ADMIN_PASSCODE = 'ADMIN2026';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   appName: 'ScolaUjian',

@@ -12,12 +12,15 @@ create table if not exists public.exa_setting (
   block_tab_switch boolean not null default true,
   tab_switch_limit integer not null default 1,
   login_subtitle text not null default 'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
+  admin_passcode text not null default 'ADMIN2026',
   updated_at timestamptz not null default now()
 );
 
--- Pastikan kolom tab_switch_limit ada jika tabel sudah dibuat sebelumnya
+-- Pastikan kolom terbaru ada jika tabel sudah dibuat sebelumnya
 alter table public.exa_setting
   add column if not exists tab_switch_limit integer not null default 1;
+alter table public.exa_setting
+  add column if not exists admin_passcode text not null default 'ADMIN2026';
 
 create table if not exists public.exa_participants (
   id text primary key,
@@ -130,8 +133,6 @@ alter table public.exa_questions enable row level security;
 alter table public.exa_attempts enable row level security;
 
 drop policy if exists "Public read exa_setting" on public.exa_setting;
-create policy "Public read exa_setting" on public.exa_setting
-  for select using (true);
 
 drop policy if exists "Public read active exa_exams" on public.exa_exams;
 create policy "Public read active exa_exams" on public.exa_exams

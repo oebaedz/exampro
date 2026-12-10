@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -30,18 +30,65 @@ export interface AdminOutletContext {
   attempts: StudentAttempt[];
   participants: StudentParticipant[];
   wsConnected: boolean;
+  dataLoading: boolean;
   refreshAll: () => Promise<void>;
+  updateSessionAdminCode: (nextCode: string) => void;
 }
 
 interface AdminLayoutProps {
   children?: ReactNode;
 }
 
+function AdminMainSkeleton() {
+  return (
+    <div className="space-y-6 animate-pulse" aria-busy="true" aria-label="Memuat data admin">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-2">
+          <div className="h-7 w-56 rounded-lg bg-slate-200" />
+          <div className="h-4 w-80 max-w-full rounded bg-slate-100" />
+        </div>
+        <div className="h-10 w-36 rounded-lg bg-slate-200" />
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {[1, 2, 3, 4].map((item) => (
+          <div
+            key={item}
+            className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5"
+          >
+            <div className="h-3.5 w-24 rounded bg-slate-100" />
+            <div className="h-7 w-14 rounded bg-slate-200" />
+          </div>
+        ))}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="border-b border-slate-100 p-4 flex items-center justify-between gap-3">
+          <div className="h-9 w-64 rounded-lg bg-slate-100" />
+          <div className="h-9 w-32 rounded-lg bg-slate-100" />
+        </div>
+        <div className="divide-y divide-slate-100 p-4 space-y-3">
+          {[1, 2, 3, 4, 5].map((row) => (
+            <div key={row} className="pt-3 first:pt-0 flex items-center justify-between gap-4">
+              <div className="space-y-1.5 flex-1">
+                <div className="h-4 w-48 rounded bg-slate-200" />
+                <div className="h-3 w-32 rounded bg-slate-100" />
+              </div>
+              <div className="h-7 w-20 rounded-lg bg-slate-100 shrink-0" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminLayout({ children }: AdminLayoutProps) {
   const { pathname } = useLocation();
-  const { settings, setSettingsState } = useAppSettings();
+  const { settings, settingsLoaded, setSettingsState } = useAppSettings();
 
   const [adminCode, setAdminCode] = useState(getStoredAdminCode());
+  const [sessionVerified, setSessionVerified] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -50,50 +97,70 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
   const [participants, setParticipants] = useState<StudentParticipant[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [initialDataLoaded, setInitialDataLoaded] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const onlineAttemptIdsRef = useRef<Set<string> | null>(null);
 
-  const refreshAll = async () => {
-    const [examRes, attRes, partRes] = await Promise.all([
-      api.getAdminExams(),
-      api.getAdminAttempts(),
-      api.getParticipants(),
-    ]);
-    setExams(examRes.exams);
-    const onlineSet = onlineAttemptIdsRef.current;
-    setAttempts(
-      onlineSet
-        ? attRes.attempts.map((a) => ({
-            ...a,
-            isConnected:
-              a.status === 'in_progress' && onlineSet.has(a.id),
-          }))
-        : attRes.attempts,
-    );
-    setParticipants(partRes.participants);
-  };
+  const refreshAll = useCallback(async () => {
+    setDataLoading(true);
+    try {
+      const [examRes, attRes, partRes] = await Promise.all([
+        api.getAdminExams(),
+        api.getAdminAttempts(),
+        api.getParticipants(),
+      ]);
+      setExams(examRes.exams);
+      const onlineSet = onlineAttemptIdsRef.current;
+      setAttempts(
+        onlineSet
+          ? attRes.attempts.map((a) => ({
+              ...a,
+              isConnected:
+                a.status === 'in_progress' && onlineSet.has(a.id),
+            }))
+          : attRes.attempts,
+      );
+      setParticipants(partRes.participants);
+      setInitialDataLoaded(true);
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  const updateSessionAdminCode = useCallback((nextCode: string) => {
+    const trimmed = nextCode.trim();
+    setStoredAdminCode(trimmed);
+    setAdminCode(trimmed);
+  }, []);
 
   useEffect(() => {
-    if (!adminCode) return;
+    if (!adminCode) {
+      setSessionVerified(false);
+      setInitialDataLoaded(false);
+      return;
+    }
     let active = true;
     api
       .verifyAdmin(adminCode)
       .then(() => {
-        if (active) void refreshAll();
+        if (!active) return;
+        setSessionVerified(true);
+        void refreshAll();
       })
       .catch(() => {
-        if (active) {
-          setStoredAdminCode('');
-          setAdminCode('');
-        }
+        if (!active) return;
+        setStoredAdminCode('');
+        setAdminCode('');
+        setSessionVerified(false);
       });
     return () => {
       active = false;
     };
-  }, [adminCode]);
+  }, [adminCode, refreshAll]);
 
   useEffect(() => {
-    if (!adminCode) return;
+    if (!adminCode || !sessionVerified) return;
     return subscribeAdminRealtime({
       onConnectionChange: (connected) => {
         setWsConnected(connected);
@@ -102,6 +169,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         setAttempts(data.attempts);
         setExams(data.exams);
         setParticipants(data.participants);
+        setInitialDataLoaded(true);
         if (data.settings) setSettingsState(data.settings);
       },
       onAttemptUpdated: (attempt) => {
@@ -161,16 +229,18 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         setSettingsState(nextSettings);
       },
     });
-  }, [adminCode, setSettingsState]);
+  }, [adminCode, sessionVerified, setSettingsState]);
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
     setAuthError('');
     setVerifying(true);
     try {
-      await api.verifyAdmin(passcodeInput.trim());
-      setStoredAdminCode(passcodeInput.trim());
-      setAdminCode(passcodeInput.trim());
+      const trimmed = passcodeInput.trim();
+      await api.verifyAdmin(trimmed);
+      setStoredAdminCode(trimmed);
+      setSessionVerified(true);
+      setAdminCode(trimmed);
       setPasscodeInput('');
     } catch (err: unknown) {
       setAuthError(
@@ -184,6 +254,8 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   function handleLogout() {
     setStoredAdminCode('');
     setAdminCode('');
+    setSessionVerified(false);
+    setInitialDataLoaded(false);
     setExams([]);
     setAttempts([]);
     setParticipants([]);
@@ -193,21 +265,35 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8">
-          <div className="flex items-center gap-3">
-            {settings.logoDataUrl && (
-              <img
-                src={settings.logoDataUrl}
-                alt={settings.appName}
-                className="h-9 w-9 rounded-lg object-contain border border-slate-200"
-              />
-            )}
-            <div>
-              <p className="font-display text-lg font-bold tracking-tight text-slate-900">
-                {settings.appName}
-              </p>
-              <p className="text-xs text-slate-500">{settings.schoolName}</p>
+          {!settingsLoaded ? (
+            <div className="flex items-center gap-3 animate-pulse" aria-hidden="true">
+              <div className="h-9 w-9 rounded-lg bg-slate-200 shrink-0" />
+              <div className="space-y-1.5 flex-1">
+                <div className="h-4 w-32 rounded bg-slate-200" />
+                <div className="h-3 w-44 rounded bg-slate-100" />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-3">
+              {settings.logoDataUrl && (
+                <img
+                  src={settings.logoDataUrl}
+                  alt={settings.appName}
+                  className="h-9 w-9 rounded-lg object-contain border border-slate-200 shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="font-display text-lg font-bold tracking-tight text-slate-900 truncate">
+                  {settings.appName}
+                </p>
+                {settings.schoolName && (
+                  <p className="text-xs text-slate-500 truncate">
+                    {settings.schoolName}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           <h1 className="mt-5 font-display text-xl font-bold text-slate-900">
             Masuk Dashboard Admin
@@ -250,14 +336,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
                 />
               </div>
               <p className="mt-1.5 text-xs text-slate-500">
-                Kode bawaan:{' '}
-                <button
-                  type="button"
-                  onClick={() => setPasscodeInput('ADMIN2026')}
-                  className="font-mono font-semibold text-app-accent hover:underline"
-                >
-                  ADMIN2026
-                </button>
+                Kode akses dikelola melalui menu Pengaturan setelah masuk.
               </p>
             </div>
 
@@ -269,6 +348,33 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
               {verifying ? 'Memverifikasi...' : 'Masuk Dashboard Admin'}
             </button>
           </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (!sessionVerified) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
+        <div
+          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 space-y-5 animate-pulse"
+          aria-busy="true"
+          aria-label="Memverifikasi sesi admin"
+        >
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-slate-200" />
+            <div className="space-y-1.5 flex-1">
+              <div className="h-4 w-32 rounded bg-slate-200" />
+              <div className="h-3 w-44 rounded bg-slate-100" />
+            </div>
+          </div>
+          <div className="space-y-2 pt-2">
+            <div className="h-6 w-48 rounded bg-slate-200" />
+            <div className="h-4 w-full rounded bg-slate-100" />
+            <div className="h-4 w-3/4 rounded bg-slate-100" />
+          </div>
+          <div className="h-11 w-full rounded-xl bg-slate-100" />
+          <div className="h-11 w-full rounded-xl bg-slate-200" />
         </div>
       </div>
     );
@@ -324,29 +430,48 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
     attempts,
     participants,
     wsConnected,
+    dataLoading,
     refreshAll,
+    updateSessionAdminCode,
   };
+
+  const showInitialSkeleton =
+    !initialDataLoaded && !pathname.startsWith('/admin/pengaturan');
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Sticky Full-Screen-Height Desktop Sidebar */}
       <aside className="no-print hidden lg:flex sticky top-0 h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white overflow-y-auto">
         <div className="flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 px-5">
-          {settings.logoDataUrl && (
-            <img
-              src={settings.logoDataUrl}
-              alt={settings.appName}
-              className="h-8 w-8 rounded-lg object-contain border border-slate-200 shrink-0"
-            />
+          {!settingsLoaded ? (
+            <div className="flex items-center gap-3 w-full animate-pulse" aria-hidden="true">
+              <div className="h-8 w-8 rounded-lg bg-slate-200 shrink-0" />
+              <div className="space-y-1.5 flex-1">
+                <div className="h-3.5 w-24 rounded bg-slate-200" />
+                <div className="h-2.5 w-32 rounded bg-slate-100" />
+              </div>
+            </div>
+          ) : (
+            <>
+              {settings.logoDataUrl && (
+                <img
+                  src={settings.logoDataUrl}
+                  alt={settings.appName}
+                  className="h-8 w-8 rounded-lg object-contain border border-slate-200 shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
+                  {settings.appName}
+                </p>
+                {settings.schoolName && (
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {settings.schoolName}
+                  </p>
+                )}
+              </div>
+            </>
           )}
-          <div className="min-w-0">
-            <p className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
-              {settings.appName}
-            </p>
-            <p className="text-[11px] text-slate-500 truncate">
-              {settings.schoolName}
-            </p>
-          </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-4">
@@ -402,9 +527,13 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           />
           <aside className="relative z-50 w-64 bg-white h-screen flex flex-col border-r border-slate-200 overflow-y-auto">
             <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-5">
-              <span className="font-display text-base font-bold text-slate-900 truncate">
-                {settings.appName}
-              </span>
+              {settingsLoaded ? (
+                <span className="font-display text-base font-bold text-slate-900 truncate">
+                  {settings.appName}
+                </span>
+              ) : (
+                <div className="h-4 w-28 rounded bg-slate-200 animate-pulse" />
+              )}
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -494,7 +623,11 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         </header>
 
         <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {children ?? <Outlet context={outletContext} />}
+          {showInitialSkeleton ? (
+            <AdminMainSkeleton />
+          ) : (
+            children ?? <Outlet context={outletContext} />
+          )}
         </main>
       </div>
     </div>

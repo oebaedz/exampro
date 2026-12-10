@@ -69,8 +69,8 @@ export const api = {
     return requestJson<{ settings: AppSettings }>('/api/settings');
   },
 
-  updateSettings(payload: Partial<AppSettings>) {
-    return requestJson<{ settings: AppSettings }>(
+  updateSettings(payload: Partial<AppSettings> & { newAdminPasscode?: string }) {
+    return requestJson<{ settings: AppSettings; adminPasscodeUpdated?: boolean }>(
       '/api/settings',
       {
         method: 'PUT',

@@ -39,7 +39,41 @@ export default function ExamResultPage() {
     <main className="min-h-screen bg-slate-50 text-slate-900 px-4 py-6 sm:py-10">
       <div className="mx-auto w-full max-w-2xl space-y-6">
         {loading ? (
-          <div className="h-56 rounded-2xl border border-slate-200 bg-white animate-pulse" />
+          <div className="space-y-6 animate-pulse" aria-busy="true" aria-label="Memuat hasil ujian">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
+              <div className="space-y-2">
+                <div className="h-3.5 w-48 rounded bg-slate-100" />
+                <div className="h-6 w-56 rounded bg-slate-200" />
+                <div className="h-4 w-72 max-w-full rounded bg-slate-100" />
+              </div>
+              <div className="flex items-center justify-between border-y border-slate-100 py-4">
+                <div className="space-y-2">
+                  <div className="h-3 w-16 rounded bg-slate-100" />
+                  <div className="h-10 w-24 rounded bg-slate-200" />
+                </div>
+                <div className="space-y-2 text-right">
+                  <div className="h-3 w-24 rounded bg-slate-100 ml-auto" />
+                  <div className="h-5 w-20 rounded bg-slate-200 ml-auto" />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="h-10 rounded bg-slate-100" />
+                <div className="h-10 rounded bg-slate-100" />
+                <div className="h-10 rounded bg-slate-100" />
+              </div>
+            </div>
+
+            {[1, 2].map((card) => (
+              <div
+                key={card}
+                className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3"
+              >
+                <div className="h-4 w-24 rounded bg-slate-200" />
+                <div className="h-4 w-full rounded bg-slate-100" />
+                <div className="h-4 w-3/4 rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
         ) : error || !detail ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
             <p className="font-display text-lg font-bold text-slate-900">

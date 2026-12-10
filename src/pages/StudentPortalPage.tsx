@@ -26,7 +26,7 @@ interface StoredCreds {
 export default function StudentPortalPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { settings } = useAppSettings();
+  const { settings, settingsLoaded } = useAppSettings();
   const navNotice = (location.state as { notice?: string } | undefined)?.notice;
 
   const [participantNumber, setParticipantNumber] = useState('');
@@ -137,6 +137,85 @@ export default function StudentPortalPage() {
     }
   }
 
+  // Skeleton when restoring saved student session
+  if (creds && !student) {
+    return (
+      <main className="min-h-screen bg-slate-50 px-4 py-6 sm:py-10">
+        <div
+          className="mx-auto w-full max-w-2xl space-y-6 animate-pulse"
+          aria-busy="true"
+          aria-label="Memuat sesi peserta"
+        >
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 flex-1">
+              <div className="h-10 w-10 rounded-lg bg-slate-200 shrink-0" />
+              <div className="space-y-2 flex-1">
+                <div className="h-5 w-44 rounded bg-slate-200" />
+                <div className="h-3.5 w-64 max-w-full rounded bg-slate-100" />
+              </div>
+            </div>
+            <div className="h-10 w-24 rounded-xl bg-slate-100 shrink-0" />
+          </div>
+
+          <div className="h-5 w-48 rounded bg-slate-200 mx-1" />
+
+          {[1, 2].map((card) => (
+            <div
+              key={card}
+              className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
+            >
+              <div className="space-y-2">
+                <div className="h-3.5 w-48 rounded bg-slate-100" />
+                <div className="h-6 w-3/4 rounded bg-slate-200" />
+              </div>
+              <div className="h-11 w-full rounded-xl bg-slate-200" />
+            </div>
+          ))}
+        </div>
+      </main>
+    );
+  }
+
+  // Skeleton while initial app settings load on login view (prevents placeholder text flash)
+  if (!settingsLoaded && !student) {
+    return (
+      <main className="min-h-screen bg-slate-50 flex flex-col justify-center px-4 py-8">
+        <div
+          className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6 animate-pulse"
+          aria-busy="true"
+          aria-label="Memuat halaman login"
+        >
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-lg bg-slate-200 shrink-0" />
+              <div className="space-y-1.5 flex-1">
+                <div className="h-5 w-32 rounded bg-slate-200" />
+                <div className="h-3 w-44 rounded bg-slate-100" />
+              </div>
+            </div>
+            <div className="space-y-2 pt-2">
+              <div className="h-7 w-48 rounded bg-slate-200" />
+              <div className="h-4 w-full rounded bg-slate-100" />
+              <div className="h-4 w-2/3 rounded bg-slate-100" />
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="h-4 w-28 rounded bg-slate-200" />
+              <div className="h-11 w-full rounded-xl bg-slate-100" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="h-4 w-20 rounded bg-slate-200" />
+              <div className="h-11 w-full rounded-xl bg-slate-100" />
+            </div>
+            <div className="h-12 w-full rounded-xl bg-slate-200" />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   // View 1: Mobile-first isolated Login Form (Nomor Peserta + Password ONLY, ZERO links to Admin)
   if (!student) {
     return (
@@ -147,7 +226,7 @@ export default function StudentPortalPage() {
               {settings.logoDataUrl && (
                 <img
                   src={settings.logoDataUrl}
-                  alt={settings.schoolName}
+                  alt={settings.schoolName || settings.appName}
                   className="h-10 w-10 rounded-lg object-contain border border-slate-200 bg-white p-1 shrink-0"
                 />
               )}
@@ -155,9 +234,11 @@ export default function StudentPortalPage() {
                 <p className="font-display text-lg font-bold tracking-tight text-slate-900 truncate">
                   {settings.appName}
                 </p>
-                <p className="text-xs text-slate-500 truncate">
-                  {settings.schoolName}
-                </p>
+                {settings.schoolName && (
+                  <p className="text-xs text-slate-500 truncate">
+                    {settings.schoolName}
+                  </p>
+                )}
               </div>
             </div>
 

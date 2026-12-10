@@ -372,8 +372,58 @@ export default function ExamRoomPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <p className="text-sm font-medium text-slate-600">Memuat ruang ujian...</p>
+      <div
+        className="min-h-screen bg-slate-50 flex flex-col animate-pulse"
+        aria-busy="true"
+        aria-label="Memuat ruang ujian"
+      >
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="space-y-1.5">
+              <div className="h-4 w-40 rounded bg-slate-200" />
+              <div className="h-3 w-32 rounded bg-slate-100" />
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-20 rounded-lg bg-slate-200" />
+              <div className="h-9 w-24 rounded-lg bg-slate-200" />
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <section className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 space-y-6">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+                <div className="h-6 w-28 rounded-lg bg-slate-200" />
+                <div className="h-4 w-24 rounded bg-slate-100" />
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="h-4 w-full rounded bg-slate-200" />
+                <div className="h-4 w-11/12 rounded bg-slate-200" />
+                <div className="h-4 w-3/4 rounded bg-slate-100" />
+              </div>
+
+              <div className="space-y-3">
+                {[1, 2, 3, 4].map((opt) => (
+                  <div
+                    key={opt}
+                    className="h-14 w-full rounded-xl border border-slate-200 bg-slate-50"
+                  />
+                ))}
+              </div>
+            </section>
+
+            <aside className="hidden lg:block lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="h-4 w-36 rounded bg-slate-200" />
+              <div className="grid grid-cols-5 gap-2">
+                {Array.from({ length: 15 }).map((_, idx) => (
+                  <div key={idx} className="h-10 rounded-lg bg-slate-100" />
+                ))}
+              </div>
+            </aside>
+          </div>
+        </main>
       </div>
     );
   }

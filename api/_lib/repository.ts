@@ -12,7 +12,12 @@ import type {
   StudentAttempt,
   StudentParticipant,
 } from '../../src/types/exam.js';
-import { createSeedData, DEFAULT_SETTINGS, type StoreState } from './seed.js';
+import {
+  createSeedData,
+  DEFAULT_ADMIN_PASSCODE,
+  DEFAULT_SETTINGS,
+  type StoreState,
+} from './seed.js';
 
 export interface ExamRepository {
   readonly mode: 'supabase' | 'local';
@@ -25,6 +30,8 @@ export interface ExamRepository {
 
   getSettings(): Promise<AppSettings>;
   updateSettings(next: AppSettings): Promise<AppSettings>;
+  getAdminPasscode(): Promise<string>;
+  updateAdminPasscode(passcode: string): Promise<void>;
 
   listParticipants(): Promise<StudentParticipant[]>;
   findParticipantById(id: string): Promise<StudentParticipant | null>;
@@ -109,6 +116,11 @@ export class LocalFileRepository implements ExamRepository {
         ) {
           return {
             settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+            adminPasscode:
+              typeof parsed.adminPasscode === 'string' &&
+              parsed.adminPasscode.trim()
+                ? parsed.adminPasscode.trim()
+                : DEFAULT_ADMIN_PASSCODE,
             participants: parsed.participants,
             exams: parsed.exams,
             attempts: parsed.attempts.map((a) => ({
@@ -161,6 +173,15 @@ export class LocalFileRepository implements ExamRepository {
     this.state.settings = { ...next };
     this.saveStore(this.state);
     return this.state.settings;
+  }
+
+  async getAdminPasscode() {
+    return this.state.adminPasscode?.trim() || DEFAULT_ADMIN_PASSCODE;
+  }
+
+  async updateAdminPasscode(passcode: string) {
+    this.state.adminPasscode = passcode.trim();
+    this.saveStore(this.state);
   }
 
   async listParticipants() {
@@ -582,7 +603,7 @@ export class SupabaseRepository implements ExamRepository {
 
     const seed = createSeedData();
 
-    await this.supabase.from('exa_setting').upsert({
+    const { error: upsertErr } = await this.supabase.from('exa_setting').upsert({
       id: 'default',
       app_name: seed.settings.appName,
       school_name: seed.settings.schoolName,
@@ -591,8 +612,22 @@ export class SupabaseRepository implements ExamRepository {
       block_tab_switch: seed.settings.blockTabSwitch,
       tab_switch_limit: seed.settings.tabSwitchLimit,
       login_subtitle: seed.settings.loginSubtitle,
+      admin_passcode: seed.adminPasscode || DEFAULT_ADMIN_PASSCODE,
       updated_at: new Date().toISOString(),
     });
+    if (upsertErr) {
+      await this.supabase.from('exa_setting').upsert({
+        id: 'default',
+        app_name: seed.settings.appName,
+        school_name: seed.settings.schoolName,
+        logo_data_url: seed.settings.logoDataUrl,
+        accent_color: seed.settings.accentColor,
+        block_tab_switch: seed.settings.blockTabSwitch,
+        tab_switch_limit: seed.settings.tabSwitchLimit,
+        login_subtitle: seed.settings.loginSubtitle,
+        updated_at: new Date().toISOString(),
+      });
+    }
 
     if ((partCount ?? 0) === 0 && (examCount ?? 0) === 0) {
       await this.supabase.from('exa_participants').upsert(
@@ -694,7 +729,9 @@ export class SupabaseRepository implements ExamRepository {
     await this.ensureInitialized();
     const { data, error } = await this.supabase
       .from('exa_setting')
-      .select('*')
+      .select(
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+      )
       .eq('id', 'default')
       .maybeSingle();
 
@@ -718,11 +755,65 @@ export class SupabaseRepository implements ExamRepository {
         login_subtitle: next.loginSubtitle,
         updated_at: new Date().toISOString(),
       })
-      .select('*')
+      .select(
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+      )
       .single();
 
     if (error) throw error;
     return mapSettingRow(data as ExaSettingRow);
+  }
+
+  async getAdminPasscode(): Promise<string> {
+    await this.ensureInitialized();
+    const { data, error } = await this.supabase
+      .from('exa_setting')
+      .select('admin_passcode')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (error) {
+      const code = (error as { code?: string }).code || '';
+      if (
+        code === '42703' ||
+        code === 'PGRST204' ||
+        error.message?.includes('admin_passcode')
+      ) {
+        return DEFAULT_ADMIN_PASSCODE;
+      }
+      throw error;
+    }
+    const val = (data as { admin_passcode?: string | null } | null)
+      ?.admin_passcode;
+    return typeof val === 'string' && val.trim()
+      ? val.trim()
+      : DEFAULT_ADMIN_PASSCODE;
+  }
+
+  async updateAdminPasscode(passcode: string): Promise<void> {
+    await this.ensureInitialized();
+    const trimmed = passcode.trim();
+    const { error } = await this.supabase
+      .from('exa_setting')
+      .update({
+        admin_passcode: trimmed,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', 'default');
+
+    if (error) {
+      const code = (error as { code?: string }).code || '';
+      if (
+        code === '42703' ||
+        code === 'PGRST204' ||
+        error.message?.includes('admin_passcode')
+      ) {
+        throw new Error(
+          'Kolom admin_passcode belum tersedia di tabel exa_setting. Jalankan ulang supabase/schema.sql di SQL Editor Supabase.',
+        );
+      }
+      throw error;
+    }
   }
 
   async listParticipants(): Promise<StudentParticipant[]> {
@@ -1105,6 +1196,12 @@ export class SmartExamRepository implements ExamRepository {
   }
   async updateSettings(next: AppSettings) {
     return (await this.activeRepo()).updateSettings(next);
+  }
+  async getAdminPasscode() {
+    return (await this.activeRepo()).getAdminPasscode();
+  }
+  async updateAdminPasscode(passcode: string) {
+    return (await this.activeRepo()).updateAdminPasscode(passcode);
   }
   async listParticipants() {
     return (await this.activeRepo()).listParticipants();

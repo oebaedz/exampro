@@ -1,7 +1,11 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
   ShieldCheck,
   Trash2,
   Upload,
@@ -11,6 +15,7 @@ import {
   getRelativeLuminance,
   useAppSettings,
 } from '../lib/settingsContext';
+import type { AdminOutletContext } from '../components/AdminLayout';
 
 const ACCENT_PRESETS = [
   { label: 'Biru Akademik', hex: '#1d4ed8' },
@@ -21,8 +26,34 @@ const ACCENT_PRESETS = [
   { label: 'Amber Gelap', hex: '#b45309' },
 ];
 
+function SettingsSkeleton() {
+  return (
+    <div className="space-y-8 max-w-4xl animate-pulse" aria-busy="true" aria-label="Memuat pengaturan">
+      <div className="space-y-2">
+        <div className="h-7 w-72 rounded-lg bg-slate-200" />
+        <div className="h-4 w-96 max-w-full rounded bg-slate-100" />
+      </div>
+
+      {[1, 2, 3].map((card) => (
+        <div
+          key={card}
+          className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+        >
+          <div className="h-5 w-48 rounded bg-slate-200" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="h-10 rounded-lg bg-slate-100" />
+            <div className="h-10 rounded-lg bg-slate-100" />
+          </div>
+          <div className="h-10 w-full rounded-lg bg-slate-100" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function AdminSettingsPage() {
-  const { settings, setSettingsState } = useAppSettings();
+  const { settings, settingsLoaded, setSettingsState } = useAppSettings();
+  const outlet = useOutletContext<AdminOutletContext | undefined>();
 
   const [appName, setAppName] = useState(settings.appName);
   const [schoolName, setSchoolName] = useState(settings.schoolName);
@@ -34,6 +65,10 @@ export default function AdminSettingsPage() {
   );
   const [loginSubtitle, setLoginSubtitle] = useState(settings.loginSubtitle);
 
+  const [newAdminPasscode, setNewAdminPasscode] = useState('');
+  const [confirmAdminPasscode, setConfirmAdminPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -41,6 +76,7 @@ export default function AdminSettingsPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (!settingsLoaded) return;
     setAppName(settings.appName);
     setSchoolName(settings.schoolName);
     setLogoDataUrl(settings.logoDataUrl);
@@ -48,7 +84,11 @@ export default function AdminSettingsPage() {
     setBlockTabSwitch(settings.blockTabSwitch);
     setTabSwitchLimit(settings.tabSwitchLimit || 1);
     setLoginSubtitle(settings.loginSubtitle);
-  }, [settings]);
+  }, [settings, settingsLoaded]);
+
+  if (!settingsLoaded) {
+    return <SettingsSkeleton />;
+  }
 
   const isLightAccent = getRelativeLuminance(accentColor) > 0.42;
 
@@ -93,22 +133,50 @@ export default function AdminSettingsPage() {
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    setSaving(true);
     setFeedback(null);
+
+    const trimmedCode = newAdminPasscode.trim();
+    const trimmedConfirm = confirmAdminPasscode.trim();
+    if (trimmedCode) {
+      if (trimmedCode.length < 4) {
+        setFeedback({
+          type: 'err',
+          text: 'Kode akses admin baru minimal terdiri dari 4 karakter.',
+        });
+        return;
+      }
+      if (trimmedCode !== trimmedConfirm) {
+        setFeedback({
+          type: 'err',
+          text: 'Konfirmasi kode akses admin tidak cocok.',
+        });
+        return;
+      }
+    }
+
+    setSaving(true);
     try {
       const res = await api.updateSettings({
-        appName: appName.trim() || 'ScolaUjian',
-        schoolName: schoolName.trim() || 'Sekolah',
+        appName: appName.trim() || settings.appName || 'Portal Ujian',
+        schoolName: schoolName.trim() || settings.schoolName || 'Sekolah',
         logoDataUrl,
         accentColor,
         blockTabSwitch,
         tabSwitchLimit: Math.max(1, Math.min(10, Number(tabSwitchLimit) || 1)),
         loginSubtitle: loginSubtitle.trim(),
+        ...(trimmedCode ? { newAdminPasscode: trimmedCode } : {}),
       });
       setSettingsState(res.settings);
+      if (res.adminPasscodeUpdated && trimmedCode) {
+        outlet?.updateSessionAdminCode(trimmedCode);
+        setNewAdminPasscode('');
+        setConfirmAdminPasscode('');
+      }
       setFeedback({
         type: 'ok',
-        text: 'Pengaturan identitas sekolah, tema aksen, dan keamanan tab berhasil disimpan.',
+        text: res.adminPasscodeUpdated
+          ? 'Pengaturan aplikasi, keamanan tab, dan kode akses admin berhasil diperbarui.'
+          : 'Pengaturan identitas sekolah, tema aksen, dan keamanan tab berhasil disimpan.',
       });
     } catch (err: unknown) {
       setFeedback({
@@ -127,8 +195,8 @@ export default function AdminSettingsPage() {
           Pengaturan Aplikasi &amp; Keamanan Ujian
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Sesuaikan nama aplikasi, identitas sekolah, logo, warna aksen utama, dan
-          kebijakan blokir pindah tab siswa.
+          Sesuaikan nama aplikasi, identitas sekolah, logo tab &amp; halaman,
+          warna aksen utama, kode akses admin, dan kebijakan blokir pindah tab siswa.
         </p>
       </div>
 
@@ -173,7 +241,7 @@ export default function AdminSettingsPage() {
                 required
                 value={appName}
                 onChange={(e) => setAppName(e.target.value)}
-                placeholder="ScolaUjian"
+                placeholder="Masukkan nama aplikasi"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -187,7 +255,7 @@ export default function AdminSettingsPage() {
                 required
                 value={schoolName}
                 onChange={(e) => setSchoolName(e.target.value)}
-                placeholder="SMP Negeri 1 Nusantara"
+                placeholder="Masukkan nama sekolah"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -201,7 +269,7 @@ export default function AdminSettingsPage() {
               type="text"
               value={loginSubtitle}
               onChange={(e) => setLoginSubtitle(e.target.value)}
-              placeholder="Masukkan nomor peserta dan password..."
+              placeholder="Masukkan pesan panduan untuk siswa..."
               className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
             />
           </div>
@@ -209,7 +277,7 @@ export default function AdminSettingsPage() {
           {/* Logo Uploader */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-2">
-              Logo Sekolah / Aplikasi
+              Logo Sekolah / Aplikasi (otomatis menjadi ikon tab browser)
             </label>
             <div className="flex flex-wrap items-center gap-4">
               <div className="flex h-16 w-16 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0">
@@ -371,6 +439,79 @@ export default function AdminSettingsPage() {
                 : 'Nonaktif — Pindah tab hanya dicatat sebagai angka peringatan'}
             </span>
           </p>
+        </section>
+
+        {/* Kode Akses Admin */}
+        <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-slate-800" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Ubah Kode Akses Admin
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPasscode((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              {showPasscode ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sembunyikan</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Tampilkan</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-600">
+            Kosongkan kolom di bawah apabila tidak ingin mengubah kode akses admin
+            saat ini. Kode akses disimpan langsung di database aplikasi (minimal 4
+            karakter).
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="newAdminPasscode"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Kode Akses Baru
+              </label>
+              <input
+                id="newAdminPasscode"
+                type={showPasscode ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={newAdminPasscode}
+                onChange={(e) => setNewAdminPasscode(e.target.value)}
+                placeholder="Biarkan kosong jika tetap"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 font-mono text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="confirmAdminPasscode"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Ulangi Kode Akses Baru
+              </label>
+              <input
+                id="confirmAdminPasscode"
+                type={showPasscode ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={confirmAdminPasscode}
+                onChange={(e) => setConfirmAdminPasscode(e.target.value)}
+                placeholder="Ketik ulang kode baru"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 font-mono text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+          </div>
         </section>
 
         <div className="flex justify-end">

@@ -15,8 +15,11 @@ import {
 } from './repository.js';
 import { RealtimeNotifier, type LocalWsBroadcaster } from './realtime.js';
 
-export function getAdminPasscode(): string {
-  return process.env.ADMIN_PASSCODE || 'ADMIN2026';
+function timingSafeVerify(input: string, expected: string): boolean {
+  const a = Buffer.from(input, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export function createServiceSupabaseClient(): SupabaseClient | null {
@@ -121,9 +124,14 @@ export function gradeAttempt(
   return attempt;
 }
 
-export function isAdminRequest(req: express.Request): boolean {
-  const code = req.header('x-admin-code');
-  return Boolean(code && code === getAdminPasscode());
+export async function isAdminRequest(
+  req: express.Request,
+  repo: ExamRepository,
+): Promise<boolean> {
+  const code = req.header('x-admin-code')?.trim();
+  if (!code) return false;
+  const expected = await repo.getAdminPasscode();
+  return timingSafeVerify(code, expected);
 }
 
 export interface ApiContext {
@@ -174,13 +182,15 @@ export function createApiApp(options?: {
   });
 
   app.put('/api/settings', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
     try {
       const current = await repo.getSettings();
-      const body = req.body as Partial<AppSettings>;
+      const body = req.body as Partial<AppSettings> & {
+        newAdminPasscode?: string;
+      };
       const nextLimit =
         body.tabSwitchLimit !== undefined
           ? Math.max(1, Math.min(10, Number(body.tabSwitchLimit) || 1))
@@ -198,24 +208,54 @@ export function createApiApp(options?: {
         tabSwitchLimit: nextLimit,
         loginSubtitle: body.loginSubtitle?.trim() ?? current.loginSubtitle,
       };
+
+      const rawPasscode =
+        typeof body.newAdminPasscode === 'string'
+          ? body.newAdminPasscode.trim()
+          : '';
+      if (rawPasscode && rawPasscode.length < 4) {
+        res.status(400).json({
+          error: 'Kode akses admin minimal terdiri dari 4 karakter.',
+        });
+        return;
+      }
+
       const saved = await repo.updateSettings(nextSettings);
+      let adminPasscodeUpdated = false;
+      if (rawPasscode) {
+        await repo.updateAdminPasscode(rawPasscode);
+        adminPasscodeUpdated = true;
+      }
       await notifier.notifySettingsUpdated(saved);
-      res.json({ settings: saved });
+      res.json({ settings: saved, adminPasscodeUpdated });
     } catch (err) {
       console.error('Update settings error:', err);
-      res.status(500).json({ error: 'Gagal menyimpan pengaturan.' });
+      const msg =
+        err instanceof Error && err.message.includes('admin_passcode')
+          ? err.message
+          : 'Gagal menyimpan pengaturan.';
+      res.status(500).json({ error: msg });
     }
   });
 
-  app.post('/api/admin/verify', (req, res) => {
-    const { passcode } = req.body as { passcode?: string };
-    if (passcode === getAdminPasscode()) {
-      res.json({ verified: true });
-      return;
+  app.post('/api/admin/verify', async (req, res) => {
+    try {
+      const { passcode } = req.body as { passcode?: string };
+      const input = typeof passcode === 'string' ? passcode.trim() : '';
+      const expected = await repo.getAdminPasscode();
+      if (input && timingSafeVerify(input, expected)) {
+        res.json({ verified: true });
+        return;
+      }
+      res
+        .status(401)
+        .json({ verified: false, error: 'Kode akses admin tidak sesuai.' });
+    } catch (err) {
+      console.error('Verify admin error:', err);
+      res
+        .status(500)
+        .json({ verified: false, error: 'Gagal memverifikasi kode akses admin.' });
     }
-    res
-      .status(401)
-      .json({ verified: false, error: 'Kode akses admin tidak sesuai.' });
   });
 
   // Student Login with Nomor Peserta & Password ONLY
@@ -289,7 +329,7 @@ export function createApiApp(options?: {
 
   // Participant & Class Management (Admin)
   app.get('/api/participants', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -303,7 +343,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/participants', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -349,7 +389,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/participants/import', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -372,7 +412,7 @@ export function createApiApp(options?: {
   });
 
   app.put('/api/participants/:id', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -402,7 +442,7 @@ export function createApiApp(options?: {
   });
 
   app.delete('/api/participants/:id', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -419,7 +459,7 @@ export function createApiApp(options?: {
 
   // Exams API
   app.get('/api/exams', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -439,7 +479,7 @@ export function createApiApp(options?: {
         res.status(404).json({ error: 'Paket ujian tidak ditemukan.' });
         return;
       }
-      if (isAdminRequest(req)) {
+      if (await isAdminRequest(req, repo)) {
         res.json({ exam });
         return;
       }
@@ -451,7 +491,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/exams', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -490,7 +530,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/exams/import-tsv', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -542,7 +582,7 @@ export function createApiApp(options?: {
   });
 
   app.put('/api/exams/:id', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -601,7 +641,7 @@ export function createApiApp(options?: {
   });
 
   app.delete('/api/exams/:id', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -617,7 +657,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/exams/:id/questions/import', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -867,7 +907,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/attempts/:attemptId/unblock', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -932,7 +972,7 @@ export function createApiApp(options?: {
   });
 
   app.get('/api/attempts', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -967,7 +1007,8 @@ export function createApiApp(options?: {
           ? attempt.questionOrder
           : exam.questions.map((q) => q.id);
 
-      const canRevealKey = attempt.status !== 'in_progress' || isAdminRequest(req);
+      const canRevealKey =
+        attempt.status !== 'in_progress' || (await isAdminRequest(req, repo));
       if (!canRevealKey) {
         res.json({
           attempt,
@@ -1018,7 +1059,7 @@ export function createApiApp(options?: {
   });
 
   app.delete('/api/attempts/:attemptId', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -1034,7 +1075,7 @@ export function createApiApp(options?: {
   });
 
   app.post('/api/attempts/regrade', async (req, res) => {
-    if (!isAdminRequest(req)) {
+    if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
       return;
     }
