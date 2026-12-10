@@ -19,6 +19,7 @@ import {
 } from '../lib/api';
 import { subscribeAdminRealtime } from '../lib/realtime';
 import { useAppSettings } from '../lib/settingsContext';
+import { useToast } from '../lib/toastContext';
 import type {
   Exam,
   StudentAttempt,
@@ -86,6 +87,7 @@ function AdminMainSkeleton() {
 export default function AdminLayout({ children }: AdminLayoutProps) {
   const { pathname } = useLocation();
   const { settings, settingsLoaded, setSettingsState } = useAppSettings();
+  const toast = useToast();
 
   const [adminCode, setAdminCode] = useState(getStoredAdminCode());
   const [sessionVerified, setSessionVerified] = useState(false);
@@ -101,6 +103,11 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const onlineAttemptIdsRef = useRef<Set<string> | null>(null);
+  const attemptsRef = useRef<StudentAttempt[]>([]);
+
+  useEffect(() => {
+    attemptsRef.current = attempts;
+  }, [attempts]);
 
   const refreshAll = useCallback(async () => {
     setDataLoading(true);
@@ -173,6 +180,28 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         if (data.settings) setSettingsState(data.settings);
       },
       onAttemptUpdated: (attempt) => {
+        const prevAttempt = attemptsRef.current.find((a) => a.id === attempt.id);
+        if (
+          attempt.status === 'in_progress' &&
+          attempt.isBlocked &&
+          (!prevAttempt || !prevAttempt.isBlocked)
+        ) {
+          toast.warning(
+            `${attempt.studentName} (${attempt.className}) terblokir karena pindah tab/aplikasi.`,
+            'Sesi Siswa Terblokir',
+          );
+        } else if (
+          attempt.status !== 'in_progress' &&
+          prevAttempt?.status === 'in_progress'
+        ) {
+          toast.info(
+            `${attempt.studentName} menyelesaikan "${attempt.examTitle}" (Nilai ${
+              attempt.score !== null ? attempt.score.toFixed(1) : '0.0'
+            }).`,
+            'Ujian Dikumpulkan',
+          );
+        }
+
         const onlineSet = onlineAttemptIdsRef.current;
         const normalized =
           onlineSet && attempt.status === 'in_progress'
@@ -229,7 +258,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         setSettingsState(nextSettings);
       },
     });
-  }, [adminCode, sessionVerified, setSettingsState]);
+  }, [adminCode, sessionVerified, setSettingsState, toast]);
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
@@ -242,10 +271,12 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
       setSessionVerified(true);
       setAdminCode(trimmed);
       setPasscodeInput('');
+      toast.success('Berhasil masuk Dashboard Admin.');
     } catch (err: unknown) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Kode akses admin tidak sesuai.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Kode akses admin tidak sesuai.';
+      setAuthError(msg);
+      toast.error(msg);
     } finally {
       setVerifying(false);
     }
@@ -591,38 +622,45 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="no-print sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="no-print sticky top-0 z-20 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Buka navigasi"
-              className="lg:hidden rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+              className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 shrink-0"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
-              <span>Admin</span>
-              <span aria-hidden="true">/</span>
+              <span className="hidden sm:inline">Admin</span>
+              <span className="hidden sm:inline" aria-hidden="true">
+                /
+              </span>
               <span className="font-semibold text-slate-900 truncate">
                 {currentTitle}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <div className="flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap">
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-600 whitespace-nowrap">
               <span
                 className={`h-2 w-2 rounded-full ${
                   wsConnected ? 'bg-emerald-600' : 'bg-amber-500'
                 }`}
               />
-              <span>{wsConnected ? 'Sinkron Real-Time' : 'Menghubungkan...'}</span>
+              <span className="hidden sm:inline">
+                {wsConnected ? 'Sinkron Real-Time' : 'Menghubungkan...'}
+              </span>
+              <span className="sm:hidden">
+                {wsConnected ? 'Live' : 'Sync...'}
+              </span>
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {showInitialSkeleton ? (
             <AdminMainSkeleton />
           ) : (

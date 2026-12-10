@@ -15,6 +15,7 @@ import {
   getRelativeLuminance,
   useAppSettings,
 } from '../lib/settingsContext';
+import { useToast } from '../lib/toastContext';
 import type { AdminOutletContext } from '../components/AdminLayout';
 
 const ACCENT_PRESETS = [
@@ -54,6 +55,7 @@ function SettingsSkeleton() {
 export default function AdminSettingsPage() {
   const { settings, settingsLoaded, setSettingsState } = useAppSettings();
   const outlet = useOutletContext<AdminOutletContext | undefined>();
+  const toast = useToast();
 
   const [appName, setAppName] = useState(settings.appName);
   const [schoolName, setSchoolName] = useState(settings.schoolName);
@@ -96,10 +98,9 @@ export default function AdminSettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      setFeedback({
-        type: 'err',
-        text: 'File logo harus berupa gambar (PNG/JPG/SVG).',
-      });
+      const msg = 'File logo harus berupa gambar (PNG/JPG/SVG).';
+      setFeedback({ type: 'err', text: msg });
+      toast.error(msg);
       return;
     }
 
@@ -139,17 +140,15 @@ export default function AdminSettingsPage() {
     const trimmedConfirm = confirmAdminPasscode.trim();
     if (trimmedCode) {
       if (trimmedCode.length < 4) {
-        setFeedback({
-          type: 'err',
-          text: 'Kode akses admin baru minimal terdiri dari 4 karakter.',
-        });
+        const msg = 'Kode akses admin baru minimal terdiri dari 4 karakter.';
+        setFeedback({ type: 'err', text: msg });
+        toast.error(msg);
         return;
       }
       if (trimmedCode !== trimmedConfirm) {
-        setFeedback({
-          type: 'err',
-          text: 'Konfirmasi kode akses admin tidak cocok.',
-        });
+        const msg = 'Konfirmasi kode akses admin tidak cocok.';
+        setFeedback({ type: 'err', text: msg });
+        toast.error(msg);
         return;
       }
     }
@@ -172,17 +171,16 @@ export default function AdminSettingsPage() {
         setNewAdminPasscode('');
         setConfirmAdminPasscode('');
       }
-      setFeedback({
-        type: 'ok',
-        text: res.adminPasscodeUpdated
-          ? 'Pengaturan aplikasi, keamanan tab, dan kode akses admin berhasil diperbarui.'
-          : 'Pengaturan identitas sekolah, tema aksen, dan keamanan tab berhasil disimpan.',
-      });
+      const successText = res.adminPasscodeUpdated
+        ? 'Pengaturan aplikasi, keamanan tab, dan kode akses admin berhasil diperbarui.'
+        : 'Pengaturan identitas sekolah, tema aksen, dan keamanan tab berhasil disimpan.';
+      setFeedback({ type: 'ok', text: successText });
+      toast.success(successText, 'Pengaturan Tersimpan');
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.',
-      });
+      const errText =
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.';
+      setFeedback({ type: 'err', text: errText });
+      toast.error(errText);
     } finally {
       setSaving(false);
     }
@@ -370,11 +368,11 @@ export default function AdminSettingsPage() {
         </section>
 
         {/* Keamanan Pindah Tab / Aplikasi */}
-        <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <div className="flex items-start justify-between gap-4">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-slate-800" aria-hidden="true" />
+                <ShieldCheck className="h-4 w-4 shrink-0 text-slate-800" aria-hidden="true" />
                 <h2 className="font-display text-base font-bold text-slate-900">
                   Blokir Siswa Saat Pindah Tab atau Aplikasi
                 </h2>
@@ -394,7 +392,7 @@ export default function AdminSettingsPage() {
               aria-checked={blockTabSwitch}
               aria-label="Aktifkan blokir pindah tab"
               onClick={() => setBlockTabSwitch((prev) => !prev)}
-              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors self-start ${
                 blockTabSwitch ? 'bg-app-accent' : 'bg-slate-300'
               }`}
             >
@@ -518,7 +516,7 @@ export default function AdminSettingsPage() {
           <button
             type="submit"
             disabled={saving}
-            className="min-h-[44px] rounded-xl bg-app-accent px-6 py-2.5 text-sm font-semibold transition-all disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] rounded-xl bg-app-accent px-6 py-2.5 text-sm font-semibold transition-all disabled:opacity-50"
           >
             {saving ? 'Menyimpan Pengaturan...' : 'Simpan Semua Pengaturan'}
           </button>

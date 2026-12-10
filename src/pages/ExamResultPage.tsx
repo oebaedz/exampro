@@ -197,7 +197,7 @@ export default function ExamResultPage() {
                     key={item.questionId}
                     className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"
                   >
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
                       <div className="min-w-0 flex-1 text-sm text-slate-900">
                         <span className="font-mono text-xs text-slate-500 mr-1.5 tabular-nums">
                           {item.number}.
@@ -213,7 +213,7 @@ export default function ExamResultPage() {
                       </div>
 
                       <span
-                        className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 self-start sm:self-auto ${
                           item.isCorrect ? 'text-emerald-700' : 'text-red-700'
                         }`}
                       >

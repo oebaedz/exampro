@@ -4,31 +4,82 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Eye,
+  HelpCircle,
+  LayoutGrid,
   RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
   Unlock,
+  Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type { AdminOutletContext } from '../components/AdminLayout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { api } from '../lib/api';
-import type { StudentAttempt } from '../types/exam';
+import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
+import { useToast } from '../lib/toastContext';
+import type { OptionKey, Question, StudentAttempt } from '../types/exam';
+
+type MonitorViewMode = 'students' | 'questions';
+type StatusFilter = 'all' | 'in_progress' | 'blocked' | 'completed';
+
+interface QuestionLiveRow {
+  question: Question;
+  displayIndex: number;
+  viewingStudents: StudentAttempt[];
+  answeredCount: number;
+  correctCount: number;
+  doubtfulCount: number;
+  optionCounts: Record<OptionKey, number>;
+  unansweredCount: number;
+  accuracyPct: number;
+  totalAttempts: number;
+  studentEntries: {
+    attempt: StudentAttempt;
+    selected: OptionKey | null;
+    isDoubtful: boolean;
+    isViewing: boolean;
+  }[];
+}
 
 export default function AdminMonitorPage() {
   const { attempts, exams, refreshAll } = useOutletContext<AdminOutletContext>();
+  const toast = useToast();
 
+  const [viewMode, setViewMode] = useState<MonitorViewMode>('students');
   const [selectedExamId, setSelectedExamId] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<
-    'all' | 'in_progress' | 'blocked' | 'completed'
-  >('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<StudentAttempt | null>(null);
   const [resetting, setResetting] = useState(false);
+
+  // Live per-student question inspector modal (tracks ID so updates stream live)
+  const [inspectorAttemptId, setInspectorAttemptId] = useState<string | null>(null);
+  const [inspectorQuestionIdx, setInspectorQuestionIdx] = useState<number | null>(
+    null,
+  );
+
+  // Live per-question breakdown modal (tracks questionId so updates stream live)
+  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
+
+  const examById = useMemo(() => {
+    const map = new Map(exams.map((ex) => [ex.id, ex]));
+    return map;
+  }, [exams]);
+
+  const effectiveQuestionExam = useMemo(() => {
+    if (selectedExamId !== 'all') {
+      const found = examById.get(selectedExamId);
+      if (found) return found;
+    }
+    return exams.find((e) => e.status === 'active') || exams[0] || null;
+  }, [exams, examById, selectedExamId]);
 
   const filteredAttempts = useMemo(() => {
     return attempts.filter((a) => {
@@ -54,10 +105,14 @@ export default function AdminMonitorPage() {
   }, [attempts, selectedExamId, statusFilter, searchQuery]);
 
   const metrics = useMemo(() => {
+    const scopeExamId =
+      viewMode === 'questions' && selectedExamId === 'all' && effectiveQuestionExam
+        ? effectiveQuestionExam.id
+        : selectedExamId;
     const scope =
-      selectedExamId === 'all'
+      scopeExamId === 'all'
         ? attempts
-        : attempts.filter((a) => a.examId === selectedExamId);
+        : attempts.filter((a) => a.examId === scopeExamId);
 
     const onlineCount = scope.filter(
       (a) => a.isConnected && a.status === 'in_progress' && !a.isBlocked,
@@ -69,97 +124,339 @@ export default function AdminMonitorPage() {
     ).length;
 
     return { onlineCount, inProgressCount, submittedCount, blockedCount };
-  }, [attempts, selectedExamId]);
+  }, [attempts, selectedExamId, viewMode, effectiveQuestionExam]);
+
+  const questionAnalytics = useMemo<QuestionLiveRow[]>(() => {
+    if (!effectiveQuestionExam) return [];
+    const examAttempts = attempts.filter((a) => {
+      if (a.examId !== effectiveQuestionExam.id) return false;
+      if (statusFilter === 'in_progress' && a.status !== 'in_progress') return false;
+      if (
+        statusFilter === 'blocked' &&
+        !(a.status === 'in_progress' && a.isBlocked)
+      ) {
+        return false;
+      }
+      if (statusFilter === 'completed' && a.status === 'in_progress') return false;
+      return true;
+    });
+
+    const query = searchQuery.trim().toLowerCase();
+
+    return effectiveQuestionExam.questions
+      .map((question, index) => {
+        const optionCounts: Record<OptionKey, number> = {
+          A: 0,
+          B: 0,
+          C: 0,
+          D: 0,
+        };
+        const viewingStudents: StudentAttempt[] = [];
+        const studentEntries: QuestionLiveRow['studentEntries'] = [];
+        let answeredCount = 0;
+        let correctCount = 0;
+        let doubtfulCount = 0;
+        let unansweredCount = 0;
+
+        for (const attempt of examAttempts) {
+          // Only count attempts where this question is part of the student's questionOrder (if defined)
+          const hasOrder = attempt.questionOrder && attempt.questionOrder.length > 0;
+          if (hasOrder && !attempt.questionOrder.includes(question.id)) {
+            continue;
+          }
+
+          const selected = (attempt.answers?.[question.id] as OptionKey | undefined) || null;
+          const isDoubtful = (attempt.doubtfulIds || []).includes(question.id);
+          const activeQuestionId =
+            attempt.status === 'in_progress'
+              ? attempt.questionOrder?.[attempt.currentQuestionIndex]
+              : undefined;
+          const isViewing = activeQuestionId === question.id;
+
+          if (isViewing) viewingStudents.push(attempt);
+          if (isDoubtful) doubtfulCount += 1;
+          if (selected && optionCounts[selected] !== undefined) {
+            answeredCount += 1;
+            optionCounts[selected] += 1;
+            if (selected === question.correctOption) {
+              correctCount += 1;
+            }
+          } else {
+            unansweredCount += 1;
+          }
+
+          studentEntries.push({
+            attempt,
+            selected,
+            isDoubtful,
+            isViewing,
+          });
+        }
+
+        const totalAttempts = studentEntries.length;
+        const accuracyPct =
+          answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
+
+        return {
+          question,
+          displayIndex: index + 1,
+          viewingStudents,
+          answeredCount,
+          correctCount,
+          doubtfulCount,
+          optionCounts,
+          unansweredCount,
+          accuracyPct,
+          totalAttempts,
+          studentEntries,
+        };
+      })
+      .filter((row) => {
+        if (!query) return true;
+        return (
+          row.question.prompt.toLowerCase().includes(query) ||
+          String(row.displayIndex).includes(query) ||
+          String(row.question.number).includes(query)
+        );
+      });
+  }, [effectiveQuestionExam, attempts, statusFilter, searchQuery]);
+
+  const inspectorAttempt = useMemo(
+    () =>
+      inspectorAttemptId
+        ? attempts.find((a) => a.id === inspectorAttemptId) || null
+        : null,
+    [attempts, inspectorAttemptId],
+  );
+
+  const inspectorExam = useMemo(
+    () => (inspectorAttempt ? examById.get(inspectorAttempt.examId) || null : null),
+    [inspectorAttempt, examById],
+  );
+
+  const inspectorQuestions = useMemo(() => {
+    if (!inspectorAttempt || !inspectorExam) return [];
+    const qMap = new Map(inspectorExam.questions.map((q) => [q.id, q]));
+    if (inspectorAttempt.questionOrder && inspectorAttempt.questionOrder.length > 0) {
+      return inspectorAttempt.questionOrder
+        .map((id) => qMap.get(id))
+        .filter((q): q is Question => Boolean(q));
+    }
+    return inspectorExam.questions;
+  }, [inspectorAttempt, inspectorExam]);
+
+  const activeInspectorIdx = useMemo(() => {
+    if (!inspectorAttempt || inspectorQuestions.length === 0) return 0;
+    const rawIdx =
+      inspectorQuestionIdx !== null
+        ? inspectorQuestionIdx
+        : inspectorAttempt.currentQuestionIndex;
+    return Math.max(0, Math.min(rawIdx, inspectorQuestions.length - 1));
+  }, [inspectorAttempt, inspectorQuestionIdx, inspectorQuestions.length]);
+
+  const selectedQuestionRow = useMemo(
+    () =>
+      selectedQuestionId
+        ? questionAnalytics.find((row) => row.question.id === selectedQuestionId) ||
+          null
+        : null,
+    [questionAnalytics, selectedQuestionId],
+  );
 
   async function handleManualRefresh() {
     setRefreshing(true);
     try {
       await refreshAll();
+      toast.success('Data pemantauan real-time diperbarui.');
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal memuat ulang data pemantauan.',
+      );
     } finally {
       setRefreshing(false);
     }
   }
 
-  async function handleUnblock(attemptId: string) {
+  async function handleUnblock(attempt: StudentAttempt) {
     try {
-      await api.unblockAttempt(attemptId);
-    } catch {
-      // Ignore transient error
+      await api.unblockAttempt(attempt.id);
+      toast.success(`Blokir sesi "${attempt.studentName}" berhasil dibuka.`);
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal membuka blokir sesi siswa.',
+      );
     }
   }
 
   async function confirmResetAttempt() {
     if (!resetTarget) return;
     setResetting(true);
+    const targetName = resetTarget.studentName;
     try {
       await api.deleteAttempt(resetTarget.id);
+      if (inspectorAttemptId === resetTarget.id) {
+        setInspectorAttemptId(null);
+      }
       setResetTarget(null);
-    } catch {
+      toast.success(`Sesi ujian "${targetName}" telah direset.`);
+    } catch (err: unknown) {
       setResetTarget(null);
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal mereset sesi siswa.',
+      );
     } finally {
       setResetting(false);
     }
   }
 
+  function openStudentInspector(attempt: StudentAttempt) {
+    setInspectorAttemptId(attempt.id);
+    setInspectorQuestionIdx(null);
+  }
+
+  function renderAttemptStatus(a: StudentAttempt) {
+    if (a.status === 'in_progress') {
+      if (a.isBlocked) {
+        return (
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-red-700">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Diblokir (Pindah Tab)</span>
+          </div>
+        );
+      }
+      return (
+        <div className="flex items-center gap-1.5 text-xs font-medium">
+          {a.isConnected ? (
+            <>
+              <Wifi
+                className="h-3.5 w-3.5 shrink-0 text-app-accent"
+                aria-hidden="true"
+              />
+              <span className="text-app-accent">Mengerjakan (Live)</span>
+            </>
+          ) : (
+            <>
+              <WifiOff
+                className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                aria-hidden="true"
+              />
+              <span className="text-slate-600">Mengerjakan (Jeda)</span>
+            </>
+          )}
+        </div>
+      );
+    }
+    if (a.status === 'timed_out') {
+      return (
+        <div className="flex items-center gap-1.5 text-xs font-medium text-amber-700">
+          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Waktu Habis</span>
+        </div>
+      );
+    }
+    return (
+      <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>Selesai</span>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8">
+      {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
             Pemantauan Ujian Siswa Real-Time
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Progres pengerjaan, status koneksi, blokir pindah tab/aplikasi, dan skor
-            otomatis diperbarui seketika secara real-time.
+            Pantau progres per siswa dan distribusi jawaban setiap butir soal secara
+            langsung.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleManualRefresh()}
-          disabled={refreshing}
-          className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
-            aria-hidden="true"
-          />
-          <span>Muat Ulang</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Segmented Mode Switch */}
+          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 p-1">
+            <button
+              type="button"
+              onClick={() => setViewMode('students')}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'students'
+                  ? 'bg-white text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Per Siswa</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('questions');
+                if (selectedExamId === 'all' && effectiveQuestionExam) {
+                  setSelectedExamId(effectiveQuestionExam.id);
+                }
+              }}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'questions'
+                  ? 'bg-white text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Per Soal</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            disabled={refreshing}
+            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>Muat Ulang</span>
+          </button>
+        </div>
       </div>
 
       {/* 4-Column KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Terhubung Online</p>
-          <p className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+          <p className="mt-1.5 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {metrics.onlineCount}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Sedang Mengerjakan</p>
-          <p className="mt-2 font-mono text-2xl font-bold text-app-accent tabular-nums">
+          <p className="mt-1.5 font-mono text-2xl font-bold text-app-accent tabular-nums">
             {metrics.inProgressCount}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Sudah Selesai</p>
-          <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+          <p className="mt-1.5 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
             {metrics.submittedCount}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Sesi Terblokir</p>
-          <p className="mt-2 font-mono text-2xl font-bold text-red-700 tabular-nums">
+          <p className="mt-1.5 font-mono text-2xl font-bold text-red-700 tabular-nums">
             {metrics.blockedCount}
           </p>
         </div>
       </div>
 
       {/* Filters Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto max-w-full">
             {[
               { id: 'all', label: 'Semua' },
               { id: 'in_progress', label: 'Mengerjakan' },
@@ -169,12 +466,8 @@ export default function AdminMonitorPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() =>
-                  setStatusFilter(
-                    tab.id as 'all' | 'in_progress' | 'blocked' | 'completed',
-                  )
-                }
-                className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => setStatusFilter(tab.id as StatusFilter)}
+                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   statusFilter === tab.id
                     ? 'bg-white text-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
@@ -187,11 +480,17 @@ export default function AdminMonitorPage() {
 
           <select
             aria-label="Filter paket ujian"
-            value={selectedExamId}
+            value={
+              viewMode === 'questions' && effectiveQuestionExam
+                ? effectiveQuestionExam.id
+                : selectedExamId
+            }
             onChange={(e) => setSelectedExamId(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+            className="min-h-[42px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
           >
-            <option value="all">Semua Paket Ujian</option>
+            {viewMode === 'students' && (
+              <option value="all">Semua Paket Ujian</option>
+            )}
             {exams.map((exam) => (
               <option key={exam.id} value={exam.id}>
                 {exam.subject} — {exam.className}
@@ -200,7 +499,7 @@ export default function AdminMonitorPage() {
           </select>
         </div>
 
-        <div className="relative w-full md:w-72">
+        <div className="relative w-full lg:w-72">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
             aria-hidden="true"
@@ -209,120 +508,256 @@ export default function AdminMonitorPage() {
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama, nomor peserta, kelas..."
-            className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            placeholder={
+              viewMode === 'students'
+                ? 'Cari nama, nomor peserta, kelas...'
+                : 'Cari nomor atau teks soal...'
+            }
+            className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
           />
         </div>
       </div>
 
-      {/* Live Student Monitor Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        {filteredAttempts.length === 0 ? (
-          <div className="p-12 text-center">
-            <p className="font-display text-base font-semibold text-slate-900">
-              Belum ada peserta pada filter ini
-            </p>
-            <p className="mt-1 text-sm text-slate-600">
-              Siswa yang login melalui halaman utama akan langsung muncul di sini secara
-              real-time.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Peserta</th>
-                  <th className="py-3 px-4">Kelas</th>
-                  <th className="py-3 px-4">Paket Ujian</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Progres Soal</th>
-                  <th className="py-3 px-4 text-right">Pindah Tab</th>
-                  <th className="py-3 px-4 text-right">Nilai</th>
-                  <th className="py-3 px-4 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+      {/* VIEW 1: PER SISWA */}
+      {viewMode === 'students' ? (
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          {filteredAttempts.length === 0 ? (
+            <div className="p-10 sm:p-12 text-center">
+              <p className="font-display text-base font-semibold text-slate-900">
+                Belum ada peserta pada filter ini
+              </p>
+              <p className="mt-1 text-sm text-slate-600">
+                Siswa yang login melalui halaman utama akan langsung muncul di sini
+                secara real-time.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="py-3 px-4">Peserta</th>
+                      <th className="py-3 px-4">Kelas</th>
+                      <th className="py-3 px-4">Paket Ujian</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Progres &amp; Posisi Soal</th>
+                      <th className="py-3 px-4 text-right">Tab</th>
+                      <th className="py-3 px-4 text-right">Nilai</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredAttempts.map((a) => {
+                      const answeredCount = Object.keys(a.answers || {}).length;
+                      const pct =
+                        a.totalQuestions > 0
+                          ? Math.round((answeredCount / a.totalQuestions) * 100)
+                          : 0;
+                      const activeQuestionNumber =
+                        a.totalQuestions > 0
+                          ? Math.min(a.currentQuestionIndex + 1, a.totalQuestions)
+                          : 1;
+
+                      return (
+                        <tr
+                          key={a.id}
+                          className={`transition-colors ${
+                            a.isBlocked && a.status === 'in_progress'
+                              ? 'bg-red-50/50 hover:bg-red-50/80'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-slate-900">
+                              {a.studentName}
+                            </div>
+                            <div className="font-mono text-xs text-slate-500 tabular-nums">
+                              {a.participantNumber}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                            {a.className}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 max-w-[180px] truncate">
+                            {a.examTitle}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {renderAttemptStatus(a)}
+                          </td>
+                          <td className="py-3 px-4 min-w-[155px]">
+                            <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums mb-1 gap-2">
+                              <span>
+                                {answeredCount}/{a.totalQuestions} dijawab
+                              </span>
+                              <span className="font-mono font-semibold text-slate-800">
+                                {a.status === 'in_progress'
+                                  ? `Soal #${activeQuestionNumber}`
+                                  : `${pct}%`}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  a.status === 'in_progress'
+                                    ? a.isBlocked
+                                      ? 'bg-red-600'
+                                      : 'bg-app-accent'
+                                    : 'bg-emerald-600'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {a.tabSwitchCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                                <AlertTriangle
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                {a.tabSwitchCount}x
+                              </span>
+                            ) : (
+                              <span className="font-mono text-xs text-slate-400 tabular-nums">
+                                0
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
+                            {a.score !== null ? (
+                              <span
+                                className={
+                                  a.passed ? 'text-emerald-700' : 'text-red-700'
+                                }
+                              >
+                                {a.score.toFixed(1)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openStudentInspector(a)}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                              >
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Pantau Soal</span>
+                              </button>
+                              {a.status === 'in_progress' && a.isBlocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUnblock(a)}
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Buka Blokir</span>
+                                </button>
+                              )}
+                              {a.status !== 'in_progress' && (
+                                <Link
+                                  to={`/admin/rekap/${a.id}`}
+                                  state={{
+                                    from: '/admin',
+                                    fromLabel: 'Pantau Real-Time',
+                                  }}
+                                  className="inline-flex min-h-[36px] items-center px-2 text-xs font-semibold text-app-accent hover:underline"
+                                >
+                                  Detail
+                                </Link>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setResetTarget(a)}
+                                title="Reset / Hapus sesi siswa"
+                                aria-label={`Reset sesi ${a.studentName}`}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:text-red-700 transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Reset</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Student Cards */}
+              <div className="md:hidden divide-y divide-slate-200">
                 {filteredAttempts.map((a) => {
                   const answeredCount = Object.keys(a.answers || {}).length;
                   const pct =
                     a.totalQuestions > 0
                       ? Math.round((answeredCount / a.totalQuestions) * 100)
                       : 0;
+                  const activeQuestionNumber =
+                    a.totalQuestions > 0
+                      ? Math.min(a.currentQuestionIndex + 1, a.totalQuestions)
+                      : 1;
 
                   return (
-                    <tr
+                    <div
                       key={a.id}
-                      className={`transition-colors ${
+                      className={`p-4 space-y-3 ${
                         a.isBlocked && a.status === 'in_progress'
-                          ? 'bg-red-50/50 hover:bg-red-50/80'
-                          : 'hover:bg-slate-50/70'
+                          ? 'bg-red-50/50'
+                          : 'bg-white'
                       }`}
                     >
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{a.studentName}</div>
-                        <div className="font-mono text-xs text-slate-500 tabular-nums">
-                          {a.participantNumber}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-sm text-slate-900 truncate">
+                            {a.studentName}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                            {a.participantNumber} · Kelas {a.className}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-600 truncate">
+                            {a.examTitle}
+                          </p>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {a.className}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-700 max-w-[200px] truncate">
-                        {a.examTitle}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        {a.status === 'in_progress' ? (
-                          a.isBlocked ? (
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-red-700">
-                              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Diblokir (Pindah Tab)</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 text-xs font-medium">
-                              {a.isConnected ? (
-                                <>
-                                  <Wifi
-                                    className="h-3.5 w-3.5 text-app-accent"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-app-accent">
-                                    Mengerjakan (Live)
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <WifiOff
-                                    className="h-3.5 w-3.5 text-slate-400"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-slate-600">
-                                    Mengerjakan (Jeda)
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                          )
-                        ) : a.status === 'timed_out' ? (
-                          <div className="flex items-center gap-1.5 text-xs font-medium text-amber-700">
-                            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Waktu Habis</span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Selesai</span>
+
+                        {a.score !== null && (
+                          <div className="text-right shrink-0">
+                            <span className="block text-[11px] text-slate-500">
+                              Nilai
+                            </span>
+                            <span
+                              className={`font-mono text-base font-bold tabular-nums ${
+                                a.passed ? 'text-emerald-700' : 'text-red-700'
+                              }`}
+                            >
+                              {a.score.toFixed(1)}
+                            </span>
                           </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4 min-w-[130px]">
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {renderAttemptStatus(a)}
+                        <span className="font-mono text-slate-600 tabular-nums">
+                          {a.status === 'in_progress'
+                            ? `Aktif: Soal #${activeQuestionNumber}`
+                            : `${pct}% selesai`}
+                          {a.tabSwitchCount > 0 ? ` · Tab ${a.tabSwitchCount}x` : ''}
+                        </span>
+                      </div>
+
+                      <div>
                         <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums mb-1">
                           <span>
-                            {answeredCount}/{a.totalQuestions}
+                            Terjawab {answeredCount}/{a.totalQuestions}
                           </span>
                           <span className="font-mono">{pct}%</span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all ${
                               a.status === 'in_progress'
@@ -334,71 +769,690 @@ export default function AdminMonitorPage() {
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {a.tabSwitchCount > 0 ? (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-amber-700 tabular-nums">
-                            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                            {a.tabSwitchCount}x
-                          </span>
-                        ) : (
-                          <span className="font-mono text-xs text-slate-400 tabular-nums">
-                            0
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
-                        {a.score !== null ? (
-                          <span
-                            className={a.passed ? 'text-emerald-700' : 'text-red-700'}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => openStudentInspector(a)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Pantau Soal</span>
+                        </button>
+
+                        {a.status === 'in_progress' && a.isBlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleUnblock(a)}
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                           >
-                            {a.score.toFixed(1)}
-                          </span>
+                            <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Buka Blokir</span>
+                          </button>
+                        ) : a.status !== 'in_progress' ? (
+                          <Link
+                            to={`/admin/rekap/${a.id}`}
+                            state={{ from: '/admin', fromLabel: 'Pantau Real-Time' }}
+                            className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-app-accent hover:bg-slate-50"
+                          >
+                            Detail Hasil
+                          </Link>
                         ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          {a.status === 'in_progress' && a.isBlocked && (
-                            <button
-                              type="button"
-                              onClick={() => void handleUnblock(a.id)}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                            >
-                              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Buka Blokir</span>
-                            </button>
-                          )}
-                          {a.status !== 'in_progress' && (
-                            <Link
-                              to={`/admin/rekap/${a.id}`}
-                              state={{ from: '/admin', fromLabel: 'Pantau Real-Time' }}
-                              className="inline-flex min-h-[36px] items-center px-2 text-xs font-semibold text-app-accent hover:underline"
-                            >
-                              Detail
-                            </Link>
-                          )}
                           <button
                             type="button"
                             onClick={() => setResetTarget(a)}
-                            title="Reset / Hapus sesi siswa"
-                            aria-label={`Reset sesi ${a.studentName}`}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:text-red-700 transition-colors"
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Reset</span>
+                            <span>Reset Sesi</span>
                           </button>
-                        </div>
-                      </td>
-                    </tr>
+                        )}
+                      </div>
+
+                      {(a.isBlocked || a.status !== 'in_progress') && (
+                        <button
+                          type="button"
+                          onClick={() => setResetTarget(a)}
+                          className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:text-red-700"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Reset Sesi</span>
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        /* VIEW 2: REAL-TIME PER SOAL */
+        <div className="space-y-4">
+          {effectiveQuestionExam && (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+              <div>
+                <span className="font-semibold text-slate-900">
+                  {effectiveQuestionExam.title}
+                </span>
+                <span className="mx-1.5" aria-hidden="true">
+                  ·
+                </span>
+                <span>{effectiveQuestionExam.questions.length} butir soal</span>
+              </div>
+              <span className="font-mono text-slate-500 tabular-nums">
+                Klik butir soal untuk melihat siapa yang memilih tiap opsi secara live
+              </span>
+            </div>
+          )}
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            {!effectiveQuestionExam || questionAnalytics.length === 0 ? (
+              <div className="p-10 sm:p-12 text-center">
+                <p className="font-display text-base font-semibold text-slate-900">
+                  Belum ada soal yang sesuai
+                </p>
+                <p className="mt-1 text-sm text-slate-600">
+                  Pilih paket ujian yang memiliki bank soal atau ubah kata kunci
+                  pencarian.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Desktop Per-Question Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="py-3 px-4 w-16">No</th>
+                        <th className="py-3 px-4">Cuplikan Pertanyaan</th>
+                        <th className="py-3 px-4 text-right whitespace-nowrap">
+                          Sedang Dilihat
+                        </th>
+                        <th className="py-3 px-4 text-right whitespace-nowrap">
+                          Terjawab
+                        </th>
+                        <th className="py-3 px-4 text-right">Ragu</th>
+                        <th className="py-3 px-4">Distribusi Opsi (Live)</th>
+                        <th className="py-3 px-4 text-right">% Benar</th>
+                        <th className="py-3 px-4 text-right">Rincian</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {questionAnalytics.map((row) => (
+                        <tr
+                          key={row.question.id}
+                          className="hover:bg-slate-50/70 transition-colors"
+                        >
+                          <td className="py-3 px-4 font-mono text-xs font-bold text-slate-700 tabular-nums">
+                            #{row.displayIndex}
+                          </td>
+                          <td className="py-3 px-4 max-w-xs">
+                            <p className="text-xs font-medium text-slate-900 line-clamp-2">
+                              {row.question.prompt || '(Soal berisi media/tabel)'}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                              Kunci: {row.question.correctOption} · Bobot{' '}
+                              {row.question.weight}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {row.viewingStudents.length > 0 ? (
+                              <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-app-accent tabular-nums">
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                {row.viewingStudents.length} siswa
+                              </span>
+                            ) : (
+                              <span className="font-mono text-xs text-slate-400 tabular-nums">
+                                0
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-800 tabular-nums whitespace-nowrap">
+                            {row.answeredCount}/{row.totalAttempts}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                            <span
+                              className={
+                                row.doubtfulCount > 0
+                                  ? 'font-semibold text-amber-700'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              {row.doubtfulCount}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="grid grid-cols-4 gap-1.5 min-w-[190px]">
+                              {(['A', 'B', 'C', 'D'] as OptionKey[]).map((key) => {
+                                const isKey = row.question.correctOption === key;
+                                return (
+                                  <div
+                                    key={key}
+                                    className={`rounded-md border px-2 py-1 text-center font-mono text-[11px] tabular-nums ${
+                                      isKey
+                                        ? 'border-emerald-300 bg-emerald-50 font-bold text-emerald-800'
+                                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                                    }`}
+                                  >
+                                    {key}:{row.optionCounts[key]}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
+                            {row.answeredCount > 0 ? (
+                              <span
+                                className={
+                                  row.accuracyPct >= 70
+                                    ? 'text-emerald-700'
+                                    : row.accuracyPct >= 40
+                                      ? 'text-amber-700'
+                                      : 'text-red-700'
+                                }
+                              >
+                                {row.accuracyPct}%
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedQuestionId(row.question.id)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Lihat Siswa</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Per-Question Cards */}
+                <div className="md:hidden divide-y divide-slate-200">
+                  {questionAnalytics.map((row) => (
+                    <div key={row.question.id} className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs font-mono text-slate-500 tabular-nums">
+                            <span className="font-bold text-slate-900">
+                              Soal #{row.displayIndex}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>Kunci {row.question.correctOption}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>Bobot {row.question.weight}</span>
+                          </div>
+                          <p className="mt-1 text-sm font-medium text-slate-900 line-clamp-2">
+                            {row.question.prompt || '(Soal berisi media/tabel)'}
+                          </p>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="block text-[11px] text-slate-500">
+                            Benar
+                          </span>
+                          <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                            {row.answeredCount > 0 ? `${row.accuracyPct}%` : '—'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
+                        <span>
+                          Terjawab{' '}
+                          <strong className="font-mono text-slate-900">
+                            {row.answeredCount}/{row.totalAttempts}
+                          </strong>
+                        </span>
+                        <span
+                          className={
+                            row.viewingStudents.length > 0
+                              ? 'font-semibold text-app-accent'
+                              : ''
+                          }
+                        >
+                          Dibuka: {row.viewingStudents.length} siswa
+                        </span>
+                        <span
+                          className={
+                            row.doubtfulCount > 0
+                              ? 'font-semibold text-amber-700'
+                              : ''
+                          }
+                        >
+                          Ragu: {row.doubtfulCount}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['A', 'B', 'C', 'D'] as OptionKey[]).map((key) => {
+                          const isKey = row.question.correctOption === key;
+                          return (
+                            <div
+                              key={key}
+                              className={`rounded-lg border px-2 py-1.5 text-center font-mono text-xs tabular-nums ${
+                                isKey
+                                  ? 'border-emerald-300 bg-emerald-50 font-bold text-emerald-800'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              {key}: {row.optionCounts[key]}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedQuestionId(row.question.id)}
+                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Rincian Jawaban Siswa</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* LIVE PER-STUDENT QUESTION INSPECTOR MODAL */}
+      {inspectorAttempt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Pantau soal ${inspectorAttempt.studentName}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4"
+        >
+          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+                    {inspectorAttempt.studentName}
+                  </h2>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {inspectorAttempt.participantNumber} · Kelas{' '}
+                    {inspectorAttempt.className}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
+                  {renderAttemptStatus(inspectorAttempt)}
+                  <span className="font-mono text-slate-500 tabular-nums">
+                    Tab: {inspectorAttempt.tabSwitchCount}x
+                  </span>
+                  <span className="font-mono text-slate-700 tabular-nums">
+                    Terjawab: {Object.keys(inspectorAttempt.answers || {}).length}/
+                    {inspectorAttempt.totalQuestions}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setInspectorAttemptId(null)}
+                aria-label="Tutup pantauan soal siswa"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+              {/* Quick Proctor Action Bar if blocked */}
+              {inspectorAttempt.status === 'in_progress' &&
+                inspectorAttempt.isBlocked && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+                    <span className="font-medium">
+                      Sesi siswa sedang terkunci karena pindah tab/aplikasi.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleUnblock(inspectorAttempt)}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 shrink-0"
+                    >
+                      <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Buka Blokir Sekarang</span>
+                    </button>
+                  </div>
+                )}
+
+              {/* Question Number Matrix */}
+              {inspectorQuestions.length === 0 ? (
+                <p className="text-sm text-slate-600 text-center py-6">
+                  Butir soal paket ujian ini belum tersedia.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 text-xs text-slate-600">
+                      <span className="font-semibold text-slate-900">
+                        Peta Soal Real-Time (Klik nomor untuk inspeksi)
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        Cincin biru = sedang dibuka · ? = ragu-ragu
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+                      {inspectorQuestions.map((q, idx) => {
+                        const selected = inspectorAttempt.answers?.[q.id] as
+                          | OptionKey
+                          | undefined;
+                        const isDoubtful = (
+                          inspectorAttempt.doubtfulIds || []
+                        ).includes(q.id);
+                        const isStudentActive =
+                          inspectorAttempt.status === 'in_progress' &&
+                          inspectorAttempt.currentQuestionIndex === idx;
+                        const isInspected = activeInspectorIdx === idx;
+                        const isCorrect = selected
+                          ? selected === q.correctOption
+                          : false;
+
+                        let cellStyle =
+                          'border-slate-200 bg-white text-slate-600 hover:bg-slate-50';
+                        if (selected) {
+                          cellStyle = isCorrect
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                            : 'border-red-300 bg-red-50 text-red-900';
+                        } else if (isDoubtful) {
+                          cellStyle = 'border-amber-300 bg-amber-50 text-amber-900';
+                        }
+
+                        return (
+                          <button
+                            key={q.id}
+                            type="button"
+                            onClick={() => setInspectorQuestionIdx(idx)}
+                            className={`relative min-h-[44px] rounded-lg border p-1.5 text-center transition-all ${cellStyle} ${
+                              isInspected ? 'ring-2 ring-slate-900' : ''
+                            } ${
+                              isStudentActive && !isInspected
+                                ? 'ring-2 ring-sky-500'
+                                : ''
+                            }`}
+                          >
+                            <span className="block font-mono text-[11px] font-bold leading-none">
+                              {idx + 1}
+                            </span>
+                            <span className="mt-1 block font-mono text-[11px] font-semibold leading-none">
+                              {selected || (isDoubtful ? '?' : '—')}
+                            </span>
+                            {isStudentActive && (
+                              <span
+                                title="Sedang dilihat siswa"
+                                className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-sky-500 border border-white"
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Inspected Question Preview */}
+                  {inspectorQuestions[activeInspectorIdx] &&
+                    (() => {
+                      const q = inspectorQuestions[activeInspectorIdx];
+                      const selected = (inspectorAttempt.answers?.[q.id] as
+                        | OptionKey
+                        | undefined) || null;
+                      const isDoubtful = (
+                        inspectorAttempt.doubtfulIds || []
+                      ).includes(q.id);
+                      const isStudentHere =
+                        inspectorAttempt.status === 'in_progress' &&
+                        inspectorAttempt.currentQuestionIndex === activeInspectorIdx;
+                      const safeHtml = q.promptHtml
+                        ? sanitizeQuestionHtml(q.promptHtml)
+                        : '';
+
+                      return (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 font-mono">
+                              <span className="font-bold text-slate-900">
+                                Soal #{activeInspectorIdx + 1}
+                              </span>
+                              {isStudentHere && (
+                                <span className="font-semibold text-app-accent">
+                                  · Sedang Dibuka Siswa
+                                </span>
+                              )}
+                              {isDoubtful && (
+                                <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                                  <HelpCircle className="h-3.5 w-3.5" />
+                                  Ragu-ragu
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="font-mono text-xs tabular-nums">
+                              Jawaban:{' '}
+                              <strong className="text-slate-900">
+                                {selected || 'Belum dijawab'}
+                              </strong>{' '}
+                              · Kunci:{' '}
+                              <strong className="text-emerald-700">
+                                {q.correctOption}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {safeHtml ? (
+                            <div
+                              className="rich-content text-sm text-slate-900 overflow-x-auto"
+                              dangerouslySetInnerHTML={{ __html: safeHtml }}
+                            />
+                          ) : (
+                            <p className="text-sm font-medium text-slate-900">
+                              {q.prompt}
+                            </p>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            {q.options.map((opt) => {
+                              const isSel = selected === opt.key;
+                              const isKey = q.correctOption === opt.key;
+                              return (
+                                <div
+                                  key={opt.key}
+                                  className={`rounded-lg border p-2.5 ${
+                                    isKey
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold'
+                                      : isSel
+                                        ? 'border-red-300 bg-red-50 text-red-900 font-semibold'
+                                        : 'border-slate-200 bg-white text-slate-700'
+                                  }`}
+                                >
+                                  <span className="font-mono mr-1.5">
+                                    {opt.key}.
+                                  </span>
+                                  <span>{opt.text}</span>
+                                  {isSel && (
+                                    <span className="ml-1.5 font-mono text-[11px]">
+                                      (Pilihan Siswa)
+                                    </span>
+                                  )}
+                                  {isKey && (
+                                    <span className="ml-1.5 font-mono text-[11px]">
+                                      [Kunci]
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE PER-QUESTION STUDENT BREAKDOWN MODAL */}
+      {selectedQuestionRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Rincian siswa soal ${selectedQuestionRow.displayIndex}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4"
+        >
+          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                  Monitoring Live Soal #{selectedQuestionRow.displayIndex}
+                </h2>
+                <p className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
+                  Kunci: {selectedQuestionRow.question.correctOption} · Bobot{' '}
+                  {selectedQuestionRow.question.weight} ·{' '}
+                  {selectedQuestionRow.answeredCount}/
+                  {selectedQuestionRow.totalAttempts} terjawab ·{' '}
+                  {selectedQuestionRow.accuracyPct}% benar
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedQuestionId(null)}
+                aria-label="Tutup rincian soal"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+              {/* Question Prompt & Options */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                {selectedQuestionRow.question.promptHtml ? (
+                  <div
+                    className="rich-content text-sm text-slate-900 overflow-x-auto"
+                    dangerouslySetInnerHTML={{
+                      __html: sanitizeQuestionHtml(
+                        selectedQuestionRow.question.promptHtml,
+                      ),
+                    }}
+                  />
+                ) : (
+                  <p className="text-sm font-medium text-slate-900">
+                    {selectedQuestionRow.question.prompt}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {selectedQuestionRow.question.options.map((opt) => {
+                    const isKey =
+                      selectedQuestionRow.question.correctOption === opt.key;
+                    const count = selectedQuestionRow.optionCounts[opt.key];
+                    return (
+                      <div
+                        key={opt.key}
+                        className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 ${
+                          isKey
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono mr-1.5">{opt.key}.</span>
+                          <span>{opt.text}</span>
+                        </div>
+                        <span className="font-mono text-xs font-bold shrink-0 tabular-nums">
+                          {count} siswa
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Student Live Table / List */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Status Jawaban Peserta ({selectedQuestionRow.totalAttempts})
+                </h3>
+
+                {selectedQuestionRow.studentEntries.length === 0 ? (
+                  <p className="rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">
+                    Belum ada peserta yang mengerjakan soal ini pada filter aktif.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    {selectedQuestionRow.studentEntries.map(
+                      ({ attempt, selected, isDoubtful, isViewing }) => {
+                        const isCorrect =
+                          selected === selectedQuestionRow.question.correctOption;
+                        return (
+                          <div
+                            key={attempt.id}
+                            className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {attempt.studentName}
+                                </span>
+                                {isViewing && (
+                                  <span className="font-mono text-[11px] font-semibold text-app-accent">
+                                    · Sedang Dibuka
+                                  </span>
+                                )}
+                                {isDoubtful && (
+                                  <span className="font-mono text-[11px] font-semibold text-amber-700">
+                                    · Ragu
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                {attempt.participantNumber} · Kelas{' '}
+                                {attempt.className}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 font-mono font-bold tabular-nums">
+                              {selected ? (
+                                <span
+                                  className={
+                                    isCorrect
+                                      ? 'text-emerald-700'
+                                      : 'text-red-700'
+                                  }
+                                >
+                                  {selected} {isCorrect ? '(Benar)' : '(Salah)'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Belum</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      },
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         open={Boolean(resetTarget)}

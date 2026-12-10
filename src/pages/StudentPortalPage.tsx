@@ -15,6 +15,7 @@ import {
   type StudentSessionUser,
 } from '../lib/api';
 import { useAppSettings } from '../lib/settingsContext';
+import { useToast } from '../lib/toastContext';
 
 const STUDENT_SESSION_KEY = 'scolaujian_student_creds';
 
@@ -27,6 +28,7 @@ export default function StudentPortalPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { settings, settingsLoaded } = useAppSettings();
+  const toast = useToast();
   const navNotice = (location.state as { notice?: string } | undefined)?.notice;
 
   const [participantNumber, setParticipantNumber] = useState('');
@@ -82,9 +84,10 @@ export default function StudentPortalPage() {
       setStudent(res.participant);
       setExams(res.exams);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : 'Nomor peserta atau password salah.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Nomor peserta atau password salah.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -98,6 +101,7 @@ export default function StudentPortalPage() {
     setParticipantNumber('');
     setPassword('');
     setError('');
+    toast.info('Anda telah keluar dari portal peserta.');
   }
 
   async function handleOpenExam(exam: StudentLoginExam) {
@@ -131,7 +135,9 @@ export default function StudentPortalPage() {
         state: { attempt: res.attempt, exam: res.exam },
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal membuka ujian.');
+      const msg = err instanceof Error ? err.message : 'Gagal membuka ujian.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setStartingExamId(null);
     }
@@ -344,7 +350,7 @@ export default function StudentPortalPage() {
     <main className="min-h-screen bg-slate-50 text-slate-900 px-4 py-6 sm:py-10">
       <div className="mx-auto w-full max-w-2xl space-y-6">
         {/* School Branding + Student Identity Card */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 flex items-center justify-between gap-4">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 flex items-center justify-between gap-3 sm:gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {settings.logoDataUrl && (
               <img
@@ -354,17 +360,21 @@ export default function StudentPortalPage() {
               />
             )}
             <div className="min-w-0">
-              <p className="font-display text-lg font-bold text-slate-900 truncate">
+              <p className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
                 {student.fullName}
               </p>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
                 <span className="font-mono tabular-nums">
                   {student.participantNumber}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>Kelas {student.className}</span>
-                <span aria-hidden="true">·</span>
-                <span className="truncate">{settings.schoolName}</span>
+                {settings.schoolName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{settings.schoolName}</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -372,7 +382,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Keluar</span>
@@ -426,7 +436,7 @@ export default function StudentPortalPage() {
                   className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
                 >
                   <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                       <span className="font-medium text-slate-700">
                         {exam.subject}
                       </span>

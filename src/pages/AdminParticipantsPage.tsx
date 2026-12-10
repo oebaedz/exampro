@@ -1,8 +1,6 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import {
-  AlertCircle,
-  CheckCircle2,
   Download,
   Eye,
   EyeOff,
@@ -22,11 +20,13 @@ import {
   parseParticipantsFromExcel,
 } from '../lib/excelExport';
 import { useAppSettings } from '../lib/settingsContext';
+import { useToast } from '../lib/toastContext';
 import type { StudentParticipant } from '../types/exam';
 
 export default function AdminParticipantsPage() {
   const { participants, refreshAll } = useOutletContext<AdminOutletContext>();
   const { settings } = useAppSettings();
+  const toast = useToast();
 
   const [classFilter, setClassFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -47,11 +47,6 @@ export default function AdminParticipantsPage() {
   );
   const [deleting, setDeleting] = useState(false);
   const [showPrintCards, setShowPrintCards] = useState(false);
-
-  const [feedback, setFeedback] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-  } | null>(null);
 
   const classList = useMemo(() => {
     const counts = new Map<string, number>();
@@ -83,7 +78,6 @@ export default function AdminParticipantsPage() {
     setFullName('');
     setClassName(classFilter !== 'all' ? classFilter : '');
     setShowForm(true);
-    setFeedback(null);
   }
 
   function openEditForm(p: StudentParticipant) {
@@ -93,13 +87,11 @@ export default function AdminParticipantsPage() {
     setFullName(p.fullName);
     setClassName(p.className);
     setShowForm(true);
-    setFeedback(null);
   }
 
   async function handleSaveParticipant(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
-    setFeedback(null);
     try {
       if (editingId) {
         await api.updateParticipant(editingId, {
@@ -108,7 +100,7 @@ export default function AdminParticipantsPage() {
           fullName: fullName.trim(),
           className: className.trim(),
         });
-        setFeedback({ type: 'ok', text: 'Data peserta berhasil diperbarui.' });
+        toast.success('Data peserta berhasil diperbarui.');
       } else {
         await api.createParticipant({
           participantNumber: participantNumber.trim(),
@@ -116,15 +108,14 @@ export default function AdminParticipantsPage() {
           fullName: fullName.trim(),
           className: className.trim(),
         });
-        setFeedback({ type: 'ok', text: 'Peserta baru berhasil ditambahkan.' });
+        toast.success('Peserta baru berhasil ditambahkan.');
       }
       await refreshAll();
       setShowForm(false);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan peserta.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan peserta.',
+      );
     } finally {
       setSaving(false);
     }
@@ -133,20 +124,16 @@ export default function AdminParticipantsPage() {
   async function confirmDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
-    setFeedback(null);
+    const deletedName = deleteTarget.fullName;
     try {
       await api.deleteParticipant(deleteTarget.id);
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: `Peserta "${deleteTarget.fullName}" dihapus.`,
-      });
+      toast.success(`Peserta "${deletedName}" dihapus.`);
       setDeleteTarget(null);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menghapus peserta.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menghapus peserta.',
+      );
     } finally {
       setDeleting(false);
     }
@@ -155,30 +142,27 @@ export default function AdminParticipantsPage() {
   async function handleExcelUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setFeedback(null);
     try {
       const parsed = await parseParticipantsFromExcel(file);
       const res = await api.importParticipants(parsed);
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: `Impor Excel berhasil: ${res.added} peserta ditambahkan, ${res.updated} diperbarui.`,
-      });
+      toast.success(
+        `Impor Excel berhasil: ${res.added} peserta ditambahkan, ${res.updated} diperbarui.`,
+      );
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal mengimpor file Excel.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal mengimpor file Excel.',
+      );
     }
     e.target.value = '';
   }
 
   return (
     <>
-      <div className="no-print space-y-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="no-print space-y-6 sm:space-y-8">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
               Kelola Peserta &amp; Kelas
             </h1>
             <p className="mt-1 text-sm text-slate-600">
@@ -187,12 +171,12 @@ export default function AdminParticipantsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               disabled={filtered.length === 0}
               onClick={() => setShowPrintCards(true)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
             >
               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Cetak Kartu</span>
@@ -201,13 +185,13 @@ export default function AdminParticipantsPage() {
             <button
               type="button"
               onClick={downloadParticipantsTemplateExcel}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Template Excel</span>
             </button>
 
-            <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap">
+            <label className="inline-flex min-h-[44px] sm:min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap">
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Impor Excel</span>
               <input
@@ -221,7 +205,7 @@ export default function AdminParticipantsPage() {
             <button
               type="button"
               onClick={openNewForm}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Tambah Peserta</span>
@@ -229,35 +213,11 @@ export default function AdminParticipantsPage() {
           </div>
         </div>
 
-        {feedback && (
-          <div
-            role="status"
-            className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm ${
-              feedback.type === 'ok'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-red-200 bg-red-50 text-red-900'
-            }`}
-          >
-            {feedback.type === 'ok' ? (
-              <CheckCircle2
-                className="h-4 w-4 shrink-0 text-emerald-700"
-                aria-hidden="true"
-              />
-            ) : (
-              <AlertCircle
-                className="h-4 w-4 shrink-0 text-red-700"
-                aria-hidden="true"
-              />
-            )}
-            <span>{feedback.text}</span>
-          </div>
-        )}
-
         {/* Form Add / Edit Peserta */}
         {showForm && (
           <form
             onSubmit={handleSaveParticipant}
-            className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+            className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4"
           >
             <h2 className="font-display text-base font-bold text-slate-900">
               {editingId ? 'Edit Data Peserta' : 'Tambah Peserta Baru'}
@@ -317,18 +277,18 @@ export default function AdminParticipantsPage() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
               >
                 {saving ? 'Menyimpan...' : 'Simpan Peserta'}
               </button>
@@ -337,12 +297,12 @@ export default function AdminParticipantsPage() {
         )}
 
         {/* Class Filter Tabs & Search */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setClassFilter('all')}
-              className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 classFilter === 'all'
                   ? 'bg-white text-slate-900'
                   : 'text-slate-600 hover:text-slate-900'
@@ -355,7 +315,7 @@ export default function AdminParticipantsPage() {
                 key={cls}
                 type="button"
                 onClick={() => setClassFilter(cls)}
-                className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   classFilter === cls
                     ? 'bg-white text-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
@@ -366,11 +326,11 @@ export default function AdminParticipantsPage() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <button
               type="button"
               onClick={() => setShowPasswords((prev) => !prev)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[42px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               {showPasswords ? (
                 <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -380,7 +340,7 @@ export default function AdminParticipantsPage() {
               <span>{showPasswords ? 'Sembunyikan Sandi' : 'Lihat Sandi'}</span>
             </button>
 
-            <div className="relative w-full md:w-64">
+            <div className="relative w-full sm:w-64">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
                 aria-hidden="true"
@@ -390,16 +350,16 @@ export default function AdminParticipantsPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cari nomor, nama, kelas..."
-                className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                className="min-h-[42px] sm:min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
               />
             </div>
           </div>
         </div>
 
-        {/* Table */}
+        {/* Table (Desktop) & Cards (Mobile) */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           {filtered.length === 0 ? (
-            <div className="p-12 text-center">
+            <div className="p-10 sm:p-12 text-center">
               <p className="font-display text-base font-semibold text-slate-900">
                 Belum ada data peserta
               </p>
@@ -409,63 +369,110 @@ export default function AdminParticipantsPage() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4">No</th>
-                    <th className="py-3 px-4">Nomor Peserta</th>
-                    <th className="py-3 px-4">Password</th>
-                    <th className="py-3 px-4">Nama Lengkap</th>
-                    <th className="py-3 px-4">Kelas</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {filtered.map((p, idx) => (
-                    <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                        {p.participantNumber}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700 tabular-nums">
-                        {showPasswords ? p.password : '••••••'}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-900">
-                        {p.fullName}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-medium text-slate-700">
-                        {p.className}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditForm(p)}
-                            title="Edit peserta"
-                            aria-label={`Edit ${p.fullName}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-app-accent"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(p)}
-                            title="Hapus peserta"
-                            aria-label={`Hapus ${p.fullName}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-700"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
+            <>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="py-3 px-4">No</th>
+                      <th className="py-3 px-4">Nomor Peserta</th>
+                      <th className="py-3 px-4">Password</th>
+                      <th className="py-3 px-4">Nama Lengkap</th>
+                      <th className="py-3 px-4">Kelas</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filtered.map((p, idx) => (
+                      <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                          {p.participantNumber}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-slate-700 tabular-nums">
+                          {showPasswords ? p.password : '••••••'}
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-900">
+                          {p.fullName}
+                        </td>
+                        <td className="py-3 px-4 text-xs font-medium text-slate-700">
+                          {p.className}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(p)}
+                              title="Edit peserta"
+                              aria-label={`Edit ${p.fullName}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-app-accent"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(p)}
+                              title="Hapus peserta"
+                              aria-label={`Hapus ${p.fullName}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-700"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="md:hidden divide-y divide-slate-200">
+                {filtered.map((p, idx) => (
+                  <div key={p.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm text-slate-900 truncate">
+                          <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
+                            {idx + 1}.
+                          </span>
+                          {p.fullName}
+                        </p>
+                        <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
+                          {p.participantNumber} · Kelas {p.className}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="block text-[11px] text-slate-500">Sandi</span>
+                        <span className="font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                          {showPasswords ? p.password : '••••••'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditForm(p)}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(p)}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Hapus</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -489,7 +496,7 @@ export default function AdminParticipantsPage() {
       {showPrintCards && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 p-4 overflow-y-auto print:static print:bg-white print:p-0">
           <div className="mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white p-6 space-y-6 print:border-0 print:p-0 print:rounded-none">
-            <div className="no-print flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
+            <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900">
                   Cetak Kartu Peserta Ujian ({filtered.length} Siswa)
@@ -499,11 +506,11 @@ export default function AdminParticipantsPage() {
                   {classFilter === 'all' ? 'Semua Kelas' : `Kelas ${classFilter}`}).
                 </p>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center justify-between sm:justify-end gap-2.5">
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold"
+                  className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold flex-1 sm:flex-initial"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Cetak Sekarang</span>
@@ -512,7 +519,7 @@ export default function AdminParticipantsPage() {
                   type="button"
                   onClick={() => setShowPrintCards(false)}
                   aria-label="Tutup pratinjau cetak"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900"
+                  className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>

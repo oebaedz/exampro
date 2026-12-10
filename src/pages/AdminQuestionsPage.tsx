@@ -1,8 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import {
-  AlertCircle,
-  CheckCircle2,
   ClipboardPaste,
   Download,
   FileText,
@@ -17,6 +15,7 @@ import type { AdminOutletContext } from '../components/AdminLayout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { api } from '../lib/api';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
+import { useToast } from '../lib/toastContext';
 import {
   parseExamPackagesTsv,
   parseQuestionsTsv,
@@ -64,6 +63,7 @@ function escapePlainTextToHtml(text: string): string {
 
 export default function AdminQuestionsPage() {
   const { exams, refreshAll } = useOutletContext<AdminOutletContext>();
+  const toast = useToast();
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'word' | 'tsv' | 'manual'>('word');
 
@@ -110,11 +110,6 @@ export default function AdminQuestionsPage() {
     'append',
   );
   const [importingQuestionTsv, setImportingQuestionTsv] = useState(false);
-
-  const [feedback, setFeedback] = useState<{
-    type: 'ok' | 'err';
-    text: string;
-  } | null>(null);
 
   // Manual add question state (Pilihan Ganda A-D)
   const [qPrompt, setQPrompt] = useState('');
@@ -175,7 +170,6 @@ export default function AdminQuestionsPage() {
   async function handleCreateExam(e: FormEvent) {
     e.preventDefault();
     setCreatingExam(true);
-    setFeedback(null);
     try {
       const res = await api.createExam({
         title: newTitle.trim(),
@@ -193,15 +187,11 @@ export default function AdminQuestionsPage() {
       setShowNewExamForm(false);
       setNewTitle('');
       setNewSubject('');
-      setFeedback({
-        type: 'ok',
-        text: `Paket ujian "${res.exam.title}" berhasil dibuat.`,
-      });
+      toast.success(`Paket ujian "${res.exam.title}" berhasil dibuat.`);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal membuat paket ujian.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal membuat paket ujian.',
+      );
     } finally {
       setCreatingExam(false);
     }
@@ -222,7 +212,6 @@ export default function AdminQuestionsPage() {
   async function handleConfirmPackageTsvImport() {
     if (parsedPackages.length === 0) return;
     setImportingPackages(true);
-    setFeedback(null);
     try {
       const res = await api.importExamPackagesTsv(parsedPackages);
       await refreshAll();
@@ -233,16 +222,11 @@ export default function AdminQuestionsPage() {
       setPackageTsvText('');
       setParsedPackages([]);
       setPackageTsvErrors([]);
-      setFeedback({
-        type: 'ok',
-        text: `${res.createdCount} paket ujian berhasil diimpor dari TSV.`,
-      });
+      toast.success(`${res.createdCount} paket ujian berhasil diimpor dari TSV.`);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text:
-          err instanceof Error ? err.message : 'Gagal mengimpor paket ujian TSV.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal mengimpor paket ujian TSV.',
+      );
     } finally {
       setImportingPackages(false);
     }
@@ -252,7 +236,6 @@ export default function AdminQuestionsPage() {
     e.preventDefault();
     if (!selectedExam) return;
     setSavingSettings(true);
-    setFeedback(null);
     try {
       await api.updateExam(selectedExam.id, {
         title: editTitle.trim() || selectedExam.title,
@@ -265,15 +248,13 @@ export default function AdminQuestionsPage() {
         shuffleQuestions: editShuffle,
       });
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: 'Perubahan paket ujian, jumlah soal, bobot skala nilai, dan durasi berhasil disimpan.',
-      });
+      toast.success(
+        'Perubahan paket ujian, jumlah soal, skala nilai, dan durasi disimpan.',
+      );
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.',
+      );
     } finally {
       setSavingSettings(false);
     }
@@ -283,30 +264,33 @@ export default function AdminQuestionsPage() {
     try {
       await api.updateExam(exam.id, { status: nextStatus });
       await refreshAll();
+      const label =
+        nextStatus === 'active'
+          ? 'Aktif'
+          : nextStatus === 'draft'
+            ? 'Draf'
+            : 'Ditutup';
+      toast.success(`Status "${exam.title}" diubah ke ${label}.`);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal mengubah status ujian.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal mengubah status ujian.',
+      );
     }
   }
 
   async function confirmDeleteExam() {
     if (!examDeleteTarget) return;
     setDeletingItem(true);
+    const title = examDeleteTarget.title;
     try {
       await api.deleteExam(examDeleteTarget.id);
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: `Paket "${examDeleteTarget.title}" telah dihapus.`,
-      });
+      toast.success(`Paket "${title}" telah dihapus.`);
       setExamDeleteTarget(null);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menghapus paket ujian.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menghapus paket ujian.',
+      );
     } finally {
       setDeletingItem(false);
     }
@@ -315,15 +299,16 @@ export default function AdminQuestionsPage() {
   async function handleWordFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setFeedback(null);
     try {
       const parsed = await parseWordQuestionsFromFile(file);
       setParseResult(parsed);
+      toast.info(
+        `Berhasil membaca ${parsed.questions.length} butir soal dari file Word.`,
+      );
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal membaca dokumen Word.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal membaca dokumen Word.',
+      );
     }
     e.target.value = '';
   }
@@ -331,21 +316,18 @@ export default function AdminQuestionsPage() {
   async function handleConfirmWordImport() {
     if (!selectedExam || !parseResult || parseResult.questions.length === 0) return;
     setImporting(true);
-    setFeedback(null);
     try {
       await api.importQuestions(selectedExam.id, parseResult.questions, importMode);
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: `${parseResult.questions.length} soal (termasuk gambar & tabel) berhasil disimpan.`,
-      });
+      toast.success(
+        `${parseResult.questions.length} soal (termasuk gambar & tabel) berhasil disimpan.`,
+      );
       setParseResult(null);
       setActiveTab('manual');
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan soal impor.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan soal impor.',
+      );
     } finally {
       setImporting(false);
     }
@@ -369,7 +351,6 @@ export default function AdminQuestionsPage() {
       return;
     }
     setImportingQuestionTsv(true);
-    setFeedback(null);
     try {
       await api.importQuestions(
         selectedExam.id,
@@ -377,18 +358,16 @@ export default function AdminQuestionsPage() {
         questionTsvMode,
       );
       await refreshAll();
-      setFeedback({
-        type: 'ok',
-        text: `${questionTsvPreview.questions.length} soal dari TSV berhasil diimpor.`,
-      });
+      toast.success(
+        `${questionTsvPreview.questions.length} soal dari TSV berhasil diimpor.`,
+      );
       setQuestionTsvText('');
       setQuestionTsvPreview(null);
       setActiveTab('manual');
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan soal TSV.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menyimpan soal TSV.',
+      );
     } finally {
       setImportingQuestionTsv(false);
     }
@@ -398,7 +377,6 @@ export default function AdminQuestionsPage() {
     e.preventDefault();
     if (!selectedExam) return;
     setSavingQuestion(true);
-    setFeedback(null);
 
     const options = [
       { key: 'A' as OptionKey, text: optA.trim() },
@@ -429,12 +407,11 @@ export default function AdminQuestionsPage() {
       setOptD('');
       setQCorrect('A');
       setQWeight(1);
-      setFeedback({ type: 'ok', text: 'Soal pilihan ganda baru ditambahkan.' });
+      toast.success('Soal pilihan ganda baru ditambahkan.');
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menambahkan soal.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal menambahkan soal.',
+      );
     } finally {
       setSavingQuestion(false);
     }
@@ -459,7 +436,6 @@ export default function AdminQuestionsPage() {
     e.preventDefault();
     if (!selectedExam || !editingQuestion) return;
     setSavingEditedQuestion(true);
-    setFeedback(null);
 
     const promptText = editQPrompt.trim();
     const promptChanged = promptText !== editingQuestion.prompt.trim();
@@ -509,16 +485,13 @@ export default function AdminQuestionsPage() {
     try {
       await api.updateExam(selectedExam.id, { questions: updatedQuestions });
       await refreshAll();
+      const num = editingQuestion.number;
       setEditingQuestion(null);
-      setFeedback({
-        type: 'ok',
-        text: `Soal #${editingQuestion.number} berhasil diperbarui.`,
-      });
+      toast.success(`Soal #${num} berhasil diperbarui.`);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal memperbarui soal.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal memperbarui soal.',
+      );
     } finally {
       setSavingEditedQuestion(false);
     }
@@ -532,11 +505,11 @@ export default function AdminQuestionsPage() {
     try {
       await api.updateExam(selectedExam.id, { questions: nextQuestions });
       await refreshAll();
+      toast.success('Bobot soal diperbarui.');
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal mengubah bobot soal.',
-      });
+      toast.error(
+        err instanceof Error ? err.message : 'Gagal mengubah bobot soal.',
+      );
     }
   }
 
@@ -549,23 +522,20 @@ export default function AdminQuestionsPage() {
     try {
       await api.updateExam(selectedExam.id, { questions: remaining });
       await refreshAll();
-      setFeedback({ type: 'ok', text: 'Soal berhasil dihapus dari bank soal.' });
+      toast.success('Soal berhasil dihapus dari bank soal.');
       setQuestionDeleteTarget(null);
     } catch (err: unknown) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menghapus soal.',
-      });
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus soal.');
     } finally {
       setDeletingItem(false);
     }
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div className="space-y-6 sm:space-y-8">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
             Paket Soal, Impor Word / TSV &amp; Bobot
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -574,22 +544,19 @@ export default function AdminQuestionsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => void downloadWordTemplate()}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Template Word (.docx)</span>
+            <span>Template Word</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              setShowPackageTsvModal(true);
-              setFeedback(null);
-            }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            onClick={() => setShowPackageTsvModal(true)}
+            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
           >
             <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Paste TSV Paket</span>
@@ -597,7 +564,7 @@ export default function AdminQuestionsPage() {
           <button
             type="button"
             onClick={() => setShowNewExamForm((prev) => !prev)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap"
+            className="col-span-2 sm:col-auto inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Buat Paket Ujian</span>
@@ -605,34 +572,10 @@ export default function AdminQuestionsPage() {
         </div>
       </div>
 
-      {feedback && (
-        <div
-          role="status"
-          className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm ${
-            feedback.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-900'
-          }`}
-        >
-          {feedback.type === 'ok' ? (
-            <CheckCircle2
-              className="h-4 w-4 shrink-0 text-emerald-700"
-              aria-hidden="true"
-            />
-          ) : (
-            <AlertCircle
-              className="h-4 w-4 shrink-0 text-red-700"
-              aria-hidden="true"
-            />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
-
       {showNewExamForm && (
         <form
           onSubmit={handleCreateExam}
-          className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+          className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4"
         >
           <h2 className="font-display text-base font-bold text-slate-900">
             Paket Ujian Baru
@@ -742,18 +685,18 @@ export default function AdminQuestionsPage() {
             <span>Acak urutan soal untuk setiap siswa</span>
           </label>
 
-          <div className="flex justify-end gap-3 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
             <button
               type="button"
               onClick={() => setShowNewExamForm(false)}
-              className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="min-h-[44px] sm:min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={creatingExam}
-              className="min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
+              className="min-h-[44px] sm:min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
             >
               {creatingExam ? 'Menyimpan...' : 'Simpan Paket Ujian'}
             </button>
@@ -768,10 +711,10 @@ export default function AdminQuestionsPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
         >
-          <div className="max-w-3xl w-full rounded-2xl border border-slate-200 bg-white p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="max-w-3xl w-full rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
               <div>
-                <h2 className="font-display text-lg font-bold text-slate-900">
+                <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
                   Impor Paket Ujian via Paste TSV
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-600">
@@ -786,7 +729,7 @@ export default function AdminQuestionsPage() {
                 type="button"
                 onClick={() => setShowPackageTsvModal(false)}
                 aria-label="Tutup modal TSV paket"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -860,11 +803,11 @@ export default function AdminQuestionsPage() {
               </div>
             )}
 
-            <div className="flex justify-end gap-3 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setShowPackageTsvModal(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
               >
                 Batal
               </button>
@@ -872,7 +815,7 @@ export default function AdminQuestionsPage() {
                 type="button"
                 disabled={importingPackages || parsedPackages.length === 0}
                 onClick={() => void handleConfirmPackageTsvImport()}
-                className="min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
               >
                 {importingPackages
                   ? 'Mengimpor...'
@@ -977,7 +920,7 @@ export default function AdminQuestionsPage() {
                   <button
                     type="submit"
                     disabled={savingSettings}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
                   >
                     <Save className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{savingSettings ? 'Menyimpan...' : 'Simpan Paket'}</span>
@@ -1090,12 +1033,12 @@ export default function AdminQuestionsPage() {
               </form>
 
               {/* Importers & Question List */}
-              <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-6">
-                <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
+              <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-6">
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 w-full sm:w-fit overflow-x-auto max-w-full">
                   <button
                     type="button"
                     onClick={() => setActiveTab('word')}
-                    className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === 'word'
                         ? 'bg-white text-slate-900'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1106,7 +1049,7 @@ export default function AdminQuestionsPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('tsv')}
-                    className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === 'tsv'
                         ? 'bg-white text-slate-900'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1117,7 +1060,7 @@ export default function AdminQuestionsPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('manual')}
-                    className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === 'manual'
                         ? 'bg-white text-slate-900'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1129,11 +1072,11 @@ export default function AdminQuestionsPage() {
 
                 {activeTab === 'word' && (
                   <div className="space-y-6">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                        <div className="flex items-start sm:items-center gap-2 text-sm font-semibold text-slate-900">
                           <FileText
-                            className="h-4 w-4 text-app-accent"
+                            className="h-4 w-4 text-app-accent shrink-0 mt-0.5 sm:mt-0"
                             aria-hidden="true"
                           />
                           <span>
@@ -1143,7 +1086,7 @@ export default function AdminQuestionsPage() {
                         <button
                           type="button"
                           onClick={() => void downloadWordTemplate()}
-                          className="text-xs font-semibold text-app-accent hover:underline whitespace-nowrap"
+                          className="self-start sm:self-auto text-xs font-semibold text-app-accent hover:underline whitespace-nowrap"
                         >
                           Unduh Template .docx
                         </button>
@@ -1229,14 +1172,14 @@ export default function AdminQuestionsPage() {
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-3">
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                             <select
                               aria-label="Mode impor soal"
                               value={importMode}
                               onChange={(e) =>
                                 setImportMode(e.target.value as 'append' | 'replace')
                               }
-                              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
+                              className="min-h-[42px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
                             >
                               <option value="append">Tambahkan ke bank soal</option>
                               <option value="replace">Ganti seluruh soal lama</option>
@@ -1248,7 +1191,7 @@ export default function AdminQuestionsPage() {
                                 importing || parseResult.questions.length === 0
                               }
                               onClick={() => void handleConfirmWordImport()}
-                              className="min-h-[38px] rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+                              className="min-h-[44px] sm:min-h-[38px] rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
                             >
                               {importing ? 'Menyimpan...' : 'Simpan Soal Terbaca'}
                             </button>
@@ -1357,7 +1300,7 @@ export default function AdminQuestionsPage() {
                           <h3 className="font-display text-base font-bold text-slate-900">
                             Pratinjau TSV ({questionTsvPreview.questions.length} Soal)
                           </h3>
-                          <div className="flex items-center gap-3">
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                             <select
                               aria-label="Mode impor soal TSV"
                               value={questionTsvMode}
@@ -1366,7 +1309,7 @@ export default function AdminQuestionsPage() {
                                   e.target.value as 'append' | 'replace',
                                 )
                               }
-                              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
+                              className="min-h-[42px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
                             >
                               <option value="append">Tambahkan ke bank soal</option>
                               <option value="replace">Ganti seluruh soal lama</option>
@@ -1378,7 +1321,7 @@ export default function AdminQuestionsPage() {
                                 questionTsvPreview.questions.length === 0
                               }
                               onClick={() => void handleConfirmQuestionTsvImport()}
-                              className="min-h-[38px] rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+                              className="min-h-[44px] sm:min-h-[38px] rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
                             >
                               {importingQuestionTsv
                                 ? 'Menyimpan...'
@@ -1454,7 +1397,7 @@ export default function AdminQuestionsPage() {
                               key={q.id}
                               className="rounded-lg border border-slate-200 bg-white p-4"
                             >
-                              <div className="flex items-start justify-between gap-4">
+                              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                                 <div className="min-w-0 flex-1 text-sm text-slate-900">
                                   <span className="font-mono text-xs text-slate-500 mr-2 tabular-nums">
                                     {idx + 1}.
@@ -1469,8 +1412,8 @@ export default function AdminQuestionsPage() {
                                   )}
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <label className="flex items-center gap-1 text-xs text-slate-600 mr-1">
+                                <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0 border-t sm:border-t-0 border-slate-100 pt-2.5 sm:pt-0">
+                                  <label className="flex items-center gap-1.5 text-xs text-slate-600 mr-1">
                                     <span>Bobot</span>
                                     <input
                                       type="number"
@@ -1483,27 +1426,29 @@ export default function AdminQuestionsPage() {
                                           Number(e.target.value),
                                         )
                                       }
-                                      className="w-14 min-h-[34px] rounded-lg border border-slate-300 px-2 py-1 font-mono text-xs text-right"
+                                      className="w-16 min-h-[40px] sm:min-h-[34px] rounded-lg border border-slate-300 px-2 py-1 font-mono text-xs text-right"
                                     />
                                   </label>
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditQuestion(q)}
-                                    aria-label={`Edit soal ${idx + 1}`}
-                                    title="Edit soal"
-                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                                  >
-                                    <Pencil className="h-4 w-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setQuestionDeleteTarget(q)}
-                                    aria-label={`Hapus soal ${idx + 1}`}
-                                    title="Hapus soal"
-                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-700"
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </button>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditQuestion(q)}
+                                      aria-label={`Edit soal ${idx + 1}`}
+                                      title="Edit soal"
+                                      className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                                    >
+                                      <Pencil className="h-4 w-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuestionDeleteTarget(q)}
+                                      aria-label={`Hapus soal ${idx + 1}`}
+                                      title="Hapus soal"
+                                      className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
 
@@ -1635,7 +1580,7 @@ export default function AdminQuestionsPage() {
         >
           <form
             onSubmit={handleSaveEditedQuestion}
-            className="max-w-2xl w-full rounded-2xl border border-slate-200 bg-white p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="max-w-2xl w-full rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="font-display text-lg font-bold text-slate-900">
@@ -1645,7 +1590,7 @@ export default function AdminQuestionsPage() {
                 type="button"
                 onClick={() => setEditingQuestion(null)}
                 aria-label="Tutup modal edit soal"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1770,18 +1715,18 @@ export default function AdminQuestionsPage() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setEditingQuestion(null)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={savingEditedQuestion}
-                className="min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[40px] rounded-lg bg-app-accent px-5 py-2 text-xs font-semibold disabled:opacity-50"
               >
                 {savingEditedQuestion ? 'Menyimpan...' : 'Simpan Perubahan'}
               </button>

@@ -61,6 +61,12 @@
   }
 }
 
+.rich-content {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .rich-content p {
   margin-bottom: 0.5rem;
 }

@@ -201,9 +201,9 @@ export default function AdminAttemptDetailPage() {
           return (
             <div
               key={item.questionId}
-              className="rounded-xl border border-slate-200 bg-white p-5"
+              className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
             >
-              <div className="flex items-start justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-4">
                 <div className="min-w-0 flex-1 text-sm text-slate-900">
                   <span className="font-mono text-xs text-slate-500 mr-2 tabular-nums">
                     {item.number}.
@@ -218,7 +218,7 @@ export default function AdminAttemptDetailPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 border-t sm:border-t-0 border-slate-100 pt-2 sm:pt-0">
                   <span className="font-mono text-xs text-slate-500 tabular-nums">
                     Bobot {item.weight}
                   </span>

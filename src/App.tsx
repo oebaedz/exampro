@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from './components/AdminLayout';
 import { SettingsProvider } from './lib/settingsContext';
+import { ToastProvider } from './lib/toastContext';
 import AdminAttemptDetailPage from './pages/AdminAttemptDetailPage';
 import AdminMonitorPage from './pages/AdminMonitorPage';
 import AdminParticipantsPage from './pages/AdminParticipantsPage';
@@ -14,27 +15,29 @@ import StudentPortalPage from './pages/StudentPortalPage';
 export default function App() {
   return (
     <SettingsProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<StudentPortalPage />} />
-          <Route path="/ujian/:examId" element={<ExamRoomPage />} />
-          <Route
-            path="/ujian/:examId/hasil/:attemptId"
-            element={<ExamResultPage />}
-          />
+      <ToastProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<StudentPortalPage />} />
+            <Route path="/ujian/:examId" element={<ExamRoomPage />} />
+            <Route
+              path="/ujian/:examId/hasil/:attemptId"
+              element={<ExamResultPage />}
+            />
 
-          <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<AdminMonitorPage />} />
-            <Route path="peserta" element={<AdminParticipantsPage />} />
-            <Route path="soal" element={<AdminQuestionsPage />} />
-            <Route path="rekap" element={<AdminRecapPage />} />
-            <Route path="rekap/:attemptId" element={<AdminAttemptDetailPage />} />
-            <Route path="pengaturan" element={<AdminSettingsPage />} />
-          </Route>
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<AdminMonitorPage />} />
+              <Route path="peserta" element={<AdminParticipantsPage />} />
+              <Route path="soal" element={<AdminQuestionsPage />} />
+              <Route path="rekap" element={<AdminRecapPage />} />
+              <Route path="rekap/:attemptId" element={<AdminAttemptDetailPage />} />
+              <Route path="pengaturan" element={<AdminSettingsPage />} />
+            </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </ToastProvider>
     </SettingsProvider>
   );
 }

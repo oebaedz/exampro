@@ -20,6 +20,7 @@ import {
 } from '../lib/realtime';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
 import { useAppSettings } from '../lib/settingsContext';
+import { useToast } from '../lib/toastContext';
 import type { Exam, OptionKey, StudentAttempt } from '../types/exam';
 
 function formatRemainingTime(seconds: number): string {
@@ -61,6 +62,7 @@ export default function ExamRoomPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { settings, setSettingsState } = useAppSettings();
+  const toast = useToast();
   const navState = location.state as
     | { attempt?: StudentAttempt; exam?: Exam }
     | undefined;
@@ -164,11 +166,14 @@ export default function ExamRoomPage() {
         });
         navigate(`/ujian/${examId}/hasil/${attempt.id}`, { replace: true });
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Gagal mengumpulkan ujian.');
+        const msg =
+          err instanceof Error ? err.message : 'Gagal mengumpulkan ujian.';
+        setError(msg);
+        toast.error(msg);
         setSubmitting(false);
       }
     },
-    [attempt, examId, answers, doubtfulIds, navigate, submitting],
+    [attempt, examId, answers, doubtfulIds, navigate, submitting, toast],
   );
 
   // Countdown timer
@@ -203,9 +208,17 @@ export default function ExamRoomPage() {
       onUnblocked: (nextAttempt) => {
         setAttempt(nextAttempt);
         setIsBlocked(false);
+        toast.success(
+          'Blokir sesi telah dibuka oleh pengawas. Silakan lanjutkan mengerjakan.',
+          'Blokir Dibuka',
+        );
       },
       onReset: () => {
         sessionStorage.removeItem(`scolaujian_attempt_${examId}`);
+        toast.warning(
+          'Sesi ujian Anda direset oleh pengawas.',
+          'Sesi Direset',
+        );
         navigate('/', {
           replace: true,
           state: {
@@ -226,7 +239,7 @@ export default function ExamRoomPage() {
         realtimeRef.current = null;
       }
     };
-  }, [attempt?.id, examId, navigate, setSettingsState]);
+  }, [attempt?.id, examId, navigate, setSettingsState, toast]);
 
   // Tab & App Switch Detection (respects settings.blockTabSwitch & settings.tabSwitchLimit)
   useEffect(() => {
@@ -248,6 +261,13 @@ export default function ExamRoomPage() {
 
       if (settings.blockTabSwitch && nextCount >= threshold) {
         setIsBlocked(true);
+      } else {
+        toast.warning(
+          settings.blockTabSwitch && threshold > 1
+            ? `Peringatan pindah tab (${nextCount}/${threshold}). Pada pelanggaran ke-${threshold}, layar akan terkunci.`
+            : `Perpindahan tab tercatat (${nextCount}x). Tetap berada di layar ujian.`,
+          'Peringatan Pindah Tab',
+        );
       }
 
       const sentViaSocket = realtimeRef.current?.sendTabSwitch();
@@ -278,7 +298,7 @@ export default function ExamRoomPage() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
     };
-  }, [attempt, settings.blockTabSwitch, settings.tabSwitchLimit, tabWarning]);
+  }, [attempt, settings.blockTabSwitch, settings.tabSwitchLimit, tabWarning, toast]);
 
   async function handleManualCheckStatus() {
     if (!attempt || !examId) return;
@@ -286,12 +306,18 @@ export default function ExamRoomPage() {
     try {
       const res = await api.getAttemptDetail(attempt.id);
       setAttempt(res.attempt);
-      setIsBlocked(Boolean(res.attempt.isBlocked));
+      const stillBlocked = Boolean(res.attempt.isBlocked);
+      setIsBlocked(stillBlocked);
       if (res.attempt.status !== 'in_progress') {
         navigate(`/ujian/${examId}/hasil/${attempt.id}`, { replace: true });
+      } else if (!stillBlocked) {
+        toast.success('Sesi ujian sudah dibuka kembali oleh pengawas.');
+      } else {
+        toast.info('Sesi masih terblokir. Minta pengawas untuk membuka blokir.');
       }
     } catch {
       sessionStorage.removeItem(`scolaujian_attempt_${examId}`);
+      toast.warning('Sesi ujian Anda telah direset oleh pengawas.');
       navigate('/', {
         replace: true,
         state: {
@@ -458,7 +484,7 @@ export default function ExamRoomPage() {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col pb-20 lg:pb-0">
       {/* Mobile-First Compact Sticky Exam Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-4 py-2 sm:py-3 sm:px-6">
           <div className="min-w-0">
             <h1 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
               {exam.subject}
@@ -536,7 +562,7 @@ export default function ExamRoomPage() {
               <button
                 type="button"
                 onClick={() => toggleDoubtful(currentQuestion.id)}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                   isCurrentDoubtful
                     ? 'border-amber-400 bg-amber-50 text-amber-900'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -694,7 +720,7 @@ export default function ExamRoomPage() {
       </main>
 
       {/* Mobile Bottom Thumb Bar (Consistent Bahasa Indonesia labels) */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-slate-200 bg-white px-4 py-2.5">
+      <nav className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-slate-200 bg-white/95 backdrop-blur-sm px-3 py-1.5">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -830,12 +856,12 @@ export default function ExamRoomPage() {
               telah diperiksa kembali.
             </p>
 
-            <div className="flex items-center justify-end gap-3 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setShowConfirmModal(false)}
-                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700"
+                className="min-h-[44px] w-full sm:w-auto rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700"
               >
                 Periksa Lagi
               </button>
@@ -843,7 +869,7 @@ export default function ExamRoomPage() {
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleSubmitExam(false)}
-                className="min-h-[42px] rounded-xl bg-app-accent px-5 py-2 text-sm font-semibold disabled:opacity-50"
+                className="min-h-[44px] w-full sm:w-auto rounded-xl bg-app-accent px-5 py-2 text-sm font-semibold disabled:opacity-50"
               >
                 {submitting ? 'Memproses...' : 'Ya, Kumpulkan'}
               </button>

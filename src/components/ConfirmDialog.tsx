@@ -52,12 +52,12 @@ export default function ConfirmDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 pt-2">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-2">
           <button
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -65,7 +65,7 @@ export default function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+            className={`min-h-[44px] sm:min-h-[40px] w-full sm:w-auto rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
               tone === 'danger'
                 ? 'bg-red-700 hover:bg-red-800'
                 : 'bg-amber-700 hover:bg-amber-800'
