@@ -8,12 +8,12 @@ import type {
   Question,
   StudentAttempt,
   StudentParticipant,
-} from '../src/types/exam';
+} from '../../src/types/exam.js';
 import {
   SmartExamRepository,
   type ExamRepository,
-} from './repository';
-import { RealtimeNotifier, type LocalWsBroadcaster } from './realtime';
+} from './repository.js';
+import { RealtimeNotifier, type LocalWsBroadcaster } from './realtime.js';
 
 export function getAdminPasscode(): string {
   return process.env.ADMIN_PASSCODE || 'ADMIN2026';

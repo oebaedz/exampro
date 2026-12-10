@@ -4,7 +4,7 @@ import type {
   Question,
   StudentAttempt,
   StudentParticipant,
-} from '../src/types/exam';
+} from '../../src/types/exam.js';
 
 export interface StoreState {
   settings: AppSettings;
@@ -36,7 +36,7 @@ const SAMPLE_MILK_POSTER_SVG =
       <text x="105" y="119" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle">SUSU</text>
       <text x="340" y="95" font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a" text-anchor="middle">Minum setiap pagi,</text>
       <text x="340" y="117" font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a" text-anchor="middle">tubuh bugar sepanjang hari!</text>
-      <text x="340" y="150" font-family="sans-serif" font-size="12" fill="#334155" text-anchor="middle">Mengandung kalsium dan vitamin D.</text>
+      <text x="340" y="150" font-family="sans-serif" font-size="12" fill="#334755" text-anchor="middle">Mengandung kalsium dan vitamin D.</text>
       <rect x="8" y="198" width="504" height="30" fill="#1d4ed8" rx="4"/>
       <text x="260" y="218" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle">Dapatkan di toko terdekat.</text>
     </svg>`,

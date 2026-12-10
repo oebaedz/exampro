@@ -4,9 +4,9 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
-import type { OptionKey } from './src/types/exam';
-import { createApiApp } from './server/app';
-import type { LocalWsBroadcaster } from './server/realtime';
+import type { OptionKey } from './src/types/exam.js';
+import { createApiApp } from './api/_lib/app.js';
+import type { LocalWsBroadcaster } from './api/_lib/realtime.js';
 
 dotenv.config();
 

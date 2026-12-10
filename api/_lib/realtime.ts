@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { AppSettings, StudentAttempt } from '../src/types/exam';
+import type { AppSettings, StudentAttempt } from '../../src/types/exam.js';
 
 export interface LocalWsBroadcaster {
   broadcastToAdmins: (payload: unknown) => void;
@@ -66,8 +66,8 @@ export class RealtimeNotifier {
   async notifyExamsChanged(exams: unknown[]): Promise<void> {
     this.localWs?.broadcastToAdmins({ type: 'exam:updated', exams });
     await this.emitSupabaseBroadcast('exa-admin-monitor', 'exam:changed', {
-      updatedAt: new Date().toISOString(),
-    });
+      updatedAt: new Date().toISOString() },
+    );
   }
 
   async notifyAttemptUpdated(

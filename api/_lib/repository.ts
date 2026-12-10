@@ -11,8 +11,8 @@ import type {
   QuestionOption,
   StudentAttempt,
   StudentParticipant,
-} from '../src/types/exam';
-import { createSeedData, DEFAULT_SETTINGS, type StoreState } from './seed';
+} from '../../src/types/exam.js';
+import { createSeedData, DEFAULT_SETTINGS, type StoreState } from './seed.js';
 
 export interface ExamRepository {
   readonly mode: 'supabase' | 'local';
@@ -71,6 +71,13 @@ function escapeIlikePattern(val: string): string {
   return val.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
+function getDefaultDataDir(): string {
+  if (process.env.VERCEL) {
+    return '/tmp/scolaujian-data';
+  }
+  return path.resolve(process.cwd(), 'data');
+}
+
 /* ============================================================================
  * 1. Local JSON File Repository (Offline / LAN / Preview without Supabase)
  * ========================================================================== */
@@ -81,7 +88,7 @@ export class LocalFileRepository implements ExamRepository {
   private dataDir: string;
   private state: StoreState;
 
-  constructor(dataDir = path.resolve(process.cwd(), 'data')) {
+  constructor(dataDir = getDefaultDataDir()) {
     this.dataDir = dataDir;
     this.dbFile = path.join(dataDir, 'exam-store-v2.json');
     this.state = this.loadStore();
@@ -654,6 +661,14 @@ export class SupabaseRepository implements ExamRepository {
     }
   }
 
+  async isSchemaReady(): Promise<boolean> {
+    const { error } = await this.supabase
+      .from('exa_setting')
+      .select('id')
+      .limit(1);
+    return !error;
+  }
+
   async getStats() {
     await this.ensureInitialized();
     const [partRes, examRes, attRes] = await Promise.all([
@@ -1033,14 +1048,6 @@ export class SupabaseRepository implements ExamRepository {
     if (error) throw error;
   }
 
-  async isSchemaReady(): Promise<boolean> {
-    const { error } = await this.supabase
-      .from('exa_setting')
-      .select('id')
-      .limit(1);
-    return !error;
-  }
-
   async deleteAttempt(attemptId: string): Promise<void> {
     await this.ensureInitialized();
     const { error } = await this.supabase
@@ -1053,12 +1060,18 @@ export class SupabaseRepository implements ExamRepository {
 
 export class SmartExamRepository implements ExamRepository {
   private primary: SupabaseRepository | null;
-  private fallback: LocalFileRepository;
+  private fallback: LocalFileRepository | null = null;
   private schemaVerified = false;
 
   constructor(supabase: SupabaseClient | null) {
     this.primary = supabase ? new SupabaseRepository(supabase) : null;
-    this.fallback = new LocalFileRepository();
+  }
+
+  private getFallback(): LocalFileRepository {
+    if (!this.fallback) {
+      this.fallback = new LocalFileRepository();
+    }
+    return this.fallback;
   }
 
   get mode(): 'supabase' | 'local' {
@@ -1074,14 +1087,14 @@ export class SmartExamRepository implements ExamRepository {
   }
 
   private async activeRepo(): Promise<ExamRepository> {
-    if (!this.primary) return this.fallback;
+    if (!this.primary) return this.getFallback();
     if (this.schemaVerified) return this.primary;
     const ready = await this.primary.isSchemaReady();
     if (ready) {
       this.schemaVerified = true;
       return this.primary;
     }
-    return this.fallback;
+    return this.getFallback();
   }
 
   async getStats() {
