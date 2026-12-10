@@ -1,0 +1,498 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, Outlet, useLocation } from 'react-router-dom';
+import {
+  Activity,
+  Award,
+  BookOpen,
+  ExternalLink,
+  KeyRound,
+  LogOut,
+  Menu,
+  Settings,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  getStoredAdminCode,
+  getWebSocketUrl,
+  setStoredAdminCode,
+} from '../lib/api';
+import { useAppSettings } from '../lib/settingsContext';
+import type {
+  Exam,
+  ServerWsEvent,
+  StudentAttempt,
+  StudentParticipant,
+} from '../types/exam';
+
+export interface AdminOutletContext {
+  exams: Exam[];
+  attempts: StudentAttempt[];
+  participants: StudentParticipant[];
+  wsConnected: boolean;
+  refreshAll: () => Promise<void>;
+}
+
+interface AdminLayoutProps {
+  children?: ReactNode;
+}
+
+export default function AdminLayout({ children }: AdminLayoutProps) {
+  const { pathname } = useLocation();
+  const { settings, setSettingsState } = useAppSettings();
+
+  const [adminCode, setAdminCode] = useState(getStoredAdminCode());
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [verifying, setVerifying] = useState(false);
+
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
+  const [participants, setParticipants] = useState<StudentParticipant[]>([]);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const refreshAll = async () => {
+    const [examRes, attRes, partRes] = await Promise.all([
+      api.getAdminExams(),
+      api.getAdminAttempts(),
+      api.getParticipants(),
+    ]);
+    setExams(examRes.exams);
+    setAttempts(attRes.attempts);
+    setParticipants(partRes.participants);
+  };
+
+  useEffect(() => {
+    if (!adminCode) return;
+    let active = true;
+    api
+      .verifyAdmin(adminCode)
+      .then(() => {
+        if (active) void refreshAll();
+      })
+      .catch(() => {
+        if (active) {
+          setStoredAdminCode('');
+          setAdminCode('');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminCode]);
+
+  useEffect(() => {
+    if (!adminCode) return;
+    let closedByUser = false;
+    let reconnectTimer: number | undefined;
+    let ws: WebSocket | null = null;
+
+    const connect = () => {
+      ws = new WebSocket(getWebSocketUrl());
+
+      ws.onopen = () => {
+        setWsConnected(true);
+        ws?.send(JSON.stringify({ type: 'admin:join' }));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data as string) as ServerWsEvent;
+          if (msg.type === 'monitor:init') {
+            setAttempts(msg.attempts);
+            setExams(msg.exams);
+            setParticipants(msg.participants);
+            if (msg.settings) setSettingsState(msg.settings);
+          } else if (
+            msg.type === 'attempt:updated' ||
+            msg.type === 'attempt:submitted'
+          ) {
+            setAttempts((prev) => {
+              const idx = prev.findIndex((a) => a.id === msg.attempt.id);
+              if (idx === -1) return [msg.attempt, ...prev];
+              const copy = [...prev];
+              copy[idx] = msg.attempt;
+              return copy;
+            });
+          } else if (msg.type === 'attempt:presence') {
+            setAttempts((prev) =>
+              prev.map((a) =>
+                a.id === msg.attemptId
+                  ? {
+                      ...a,
+                      isConnected: msg.isConnected,
+                      lastActiveAt: msg.lastActiveAt,
+                    }
+                  : a,
+              ),
+            );
+          } else if (msg.type === 'attempt:deleted') {
+            setAttempts((prev) => prev.filter((a) => a.id !== msg.attemptId));
+          } else if (msg.type === 'exam:updated') {
+            setExams(msg.exams);
+          } else if (msg.type === 'participants:updated') {
+            setParticipants(msg.participants);
+          } else if (msg.type === 'settings:updated') {
+            setSettingsState(msg.settings);
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!closedByUser) {
+          reconnectTimer = window.setTimeout(connect, 2500);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      closedByUser = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [adminCode, setSettingsState]);
+
+  async function handleLogin(e: FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    setVerifying(true);
+    try {
+      await api.verifyAdmin(passcodeInput.trim());
+      setStoredAdminCode(passcodeInput.trim());
+      setAdminCode(passcodeInput.trim());
+      setPasscodeInput('');
+    } catch (err: unknown) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Kode akses admin tidak sesuai.',
+      );
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  function handleLogout() {
+    setStoredAdminCode('');
+    setAdminCode('');
+    setExams([]);
+    setAttempts([]);
+    setParticipants([]);
+  }
+
+  if (!adminCode) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8">
+          <div className="flex items-center gap-3">
+            {settings.logoDataUrl && (
+              <img
+                src={settings.logoDataUrl}
+                alt={settings.appName}
+                className="h-9 w-9 rounded-lg object-contain border border-slate-200"
+              />
+            )}
+            <div>
+              <p className="font-display text-lg font-bold tracking-tight text-slate-900">
+                {settings.appName}
+              </p>
+              <p className="text-xs text-slate-500">{settings.schoolName}</p>
+            </div>
+          </div>
+
+          <h1 className="mt-5 font-display text-xl font-bold text-slate-900">
+            Masuk Dashboard Admin
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-600">
+            Masukkan kode akses admin untuk mengelola peserta, soal ujian, pantau
+            real-time, dan pengaturan aplikasi.
+          </p>
+
+          {authError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="adminPasscode"
+                className="block text-sm font-medium text-slate-800 mb-1.5"
+              >
+                Kode Akses Admin
+              </label>
+              <div className="relative">
+                <KeyRound
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  id="adminPasscode"
+                  type="password"
+                  required
+                  value={passcodeInput}
+                  onChange={(e) => setPasscodeInput(e.target.value)}
+                  placeholder="Masukkan kode akses admin..."
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Kode bawaan:{' '}
+                <button
+                  type="button"
+                  onClick={() => setPasscodeInput('ADMIN2026')}
+                  className="font-mono font-semibold text-app-accent hover:underline"
+                >
+                  ADMIN2026
+                </button>
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifying}
+              className="w-full min-h-[44px] rounded-xl bg-app-accent px-5 py-2.5 text-sm font-semibold transition-all disabled:opacity-50"
+            >
+              {verifying ? 'Memverifikasi...' : 'Masuk Dashboard Admin'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const navLinks = [
+    {
+      to: '/admin',
+      label: 'Pantau Real-Time',
+      icon: Activity,
+      exact: true,
+    },
+    {
+      to: '/admin/peserta',
+      label: 'Peserta & Kelas',
+      icon: Users,
+      exact: false,
+    },
+    {
+      to: '/admin/soal',
+      label: 'Paket & Bank Soal',
+      icon: BookOpen,
+      exact: false,
+    },
+    {
+      to: '/admin/rekap',
+      label: 'Rekap Nilai Excel',
+      icon: Award,
+      exact: false,
+    },
+    {
+      to: '/admin/pengaturan',
+      label: 'Pengaturan',
+      icon: Settings,
+      exact: false,
+    },
+  ];
+
+  const currentTitle = pathname.startsWith('/admin/peserta')
+    ? 'Peserta & Kelas'
+    : pathname.startsWith('/admin/soal')
+      ? 'Paket & Bank Soal'
+      : pathname.startsWith('/admin/rekap/')
+        ? 'Rincian Jawaban Siswa'
+        : pathname.startsWith('/admin/rekap')
+          ? 'Rekap Nilai Excel'
+          : pathname.startsWith('/admin/pengaturan')
+            ? 'Pengaturan Aplikasi & Keamanan'
+            : 'Pantau Real-Time';
+
+  const outletContext: AdminOutletContext = {
+    exams,
+    attempts,
+    participants,
+    wsConnected,
+    refreshAll,
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      {/* Sticky Full-Screen-Height Desktop Sidebar */}
+      <aside className="no-print hidden lg:flex sticky top-0 h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white overflow-y-auto">
+        <div className="flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 px-5">
+          {settings.logoDataUrl && (
+            <img
+              src={settings.logoDataUrl}
+              alt={settings.appName}
+              className="h-8 w-8 rounded-lg object-contain border border-slate-200 shrink-0"
+            />
+          )}
+          <div className="min-w-0">
+            <p className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
+              {settings.appName}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {settings.schoolName}
+            </p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-4">
+          {navLinks.map((item) => {
+            const Icon = item.icon;
+            const active = item.exact
+              ? pathname === item.to
+              : pathname.startsWith(item.to);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-100 text-app-accent font-semibold'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="shrink-0 border-t border-slate-200 p-4 space-y-2">
+          <a
+            href="/"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <span>Buka Halaman Siswa</span>
+            <ExternalLink className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          </a>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full flex items-center gap-2.5 rounded-lg px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Keluar Admin</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="no-print fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-50 w-64 bg-white h-screen flex flex-col border-r border-slate-200 overflow-y-auto">
+            <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-5">
+              <span className="font-display text-base font-bold text-slate-900 truncate">
+                {settings.appName}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Tutup menu"
+                className="p-2 text-slate-500"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 p-4">
+              {navLinks.map((item) => {
+                const Icon = item.icon;
+                const active = item.exact
+                  ? pathname === item.to
+                  : pathname.startsWith(item.to);
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={`flex min-h-[44px] items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium ${
+                      active
+                        ? 'bg-slate-100 text-app-accent font-semibold'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+            <div className="shrink-0 border-t border-slate-200 p-4 space-y-2">
+              <a
+                href="/"
+                target="_blank"
+                rel="noreferrer"
+                className="flex min-h-[40px] items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <span>Buka Halaman Siswa</span>
+                <ExternalLink className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              </a>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Keluar Admin</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="no-print sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Buka navigasi"
+              className="lg:hidden rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
+              <span>Admin</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-semibold text-slate-900 truncate">
+                {currentTitle}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 shrink-0">
+            <div className="flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  wsConnected ? 'bg-emerald-600' : 'bg-amber-500'
+                }`}
+              />
+              <span>{wsConnected ? 'Sinkron Real-Time' : 'Menghubungkan...'}</span>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {children ?? <Outlet context={outletContext} />}
+        </main>
+      </div>
+    </div>
+  );
+}

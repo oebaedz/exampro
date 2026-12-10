@@ -1,0 +1,6 @@
+{
+  "name": "ScolaUjian",
+  "description": "Aplikasi ujian sekolah online dengan koreksi & rekap nilai otomatis, unggah soal template Word, dan pemantauan siswa real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
