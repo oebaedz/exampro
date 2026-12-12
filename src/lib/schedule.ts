@@ -117,3 +117,46 @@ export function formatCountdownToStart(startIso: string, nowMs: number): string 
   }
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
 }
+
+export function toLocalDateKeyFromMs(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function isExamScheduledForDate(
+  exam: Pick<Exam, 'scheduledStart' | 'scheduledEnd'>,
+  targetDateKey: string,
+): boolean {
+  const startMs = exam.scheduledStart ? Date.parse(exam.scheduledStart) : Number.NaN;
+  const endMs = exam.scheduledEnd ? Date.parse(exam.scheduledEnd) : Number.NaN;
+  if (Number.isNaN(startMs) && Number.isNaN(endMs)) return false;
+  if (!Number.isNaN(startMs) && Number.isNaN(endMs)) {
+    return toLocalDateKeyFromMs(startMs) === targetDateKey;
+  }
+  if (Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+    return toLocalDateKeyFromMs(endMs) === targetDateKey;
+  }
+  const startKey = toLocalDateKeyFromMs(startMs);
+  const endKey = toLocalDateKeyFromMs(endMs);
+  return targetDateKey >= startKey && targetDateKey <= endKey;
+}
+
+export function formatIndonesianFullDate(ms: number): string {
+  return new Date(ms).toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export function formatIndonesianClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
