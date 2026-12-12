@@ -4,6 +4,7 @@ import {
   Activity,
   Award,
   BookOpen,
+  CalendarClock,
   ExternalLink,
   KeyRound,
   LogOut,
@@ -431,6 +432,12 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
       exact: false,
     },
     {
+      to: '/admin/jadwal',
+      label: 'Jadwal Ujian',
+      icon: CalendarClock,
+      exact: false,
+    },
+    {
       to: '/admin/rekap',
       label: 'Rekap Nilai Excel',
       icon: Award,
@@ -448,13 +455,15 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
     ? 'Peserta & Kelas'
     : pathname.startsWith('/admin/soal')
       ? 'Paket & Bank Soal'
-      : pathname.startsWith('/admin/rekap/')
-        ? 'Rincian Jawaban Siswa'
-        : pathname.startsWith('/admin/rekap')
-          ? 'Rekap Nilai Excel'
-          : pathname.startsWith('/admin/pengaturan')
-            ? 'Pengaturan Aplikasi & Keamanan'
-            : 'Pantau Real-Time';
+      : pathname.startsWith('/admin/jadwal')
+        ? 'Jadwal Ujian'
+        : pathname.startsWith('/admin/rekap/')
+          ? 'Rincian Jawaban Siswa'
+          : pathname.startsWith('/admin/rekap')
+            ? 'Rekap Nilai Excel'
+            : pathname.startsWith('/admin/pengaturan')
+              ? 'Pengaturan Aplikasi & Keamanan'
+              : 'Pantau Real-Time';
 
   const outletContext: AdminOutletContext = {
     exams,

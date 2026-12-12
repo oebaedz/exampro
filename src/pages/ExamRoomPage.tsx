@@ -176,11 +176,17 @@ export default function ExamRoomPage() {
     [attempt, examId, answers, doubtfulIds, navigate, submitting, toast],
   );
 
-  // Countdown timer
+  // Countdown timer (respects both durationMinutes and scheduledEnd window)
   useEffect(() => {
     if (!exam || !attempt) return;
     const startedMs = new Date(attempt.startedAt).getTime();
-    const endMs = startedMs + exam.durationMinutes * 60 * 1000;
+    const durationEndMs = startedMs + exam.durationMinutes * 60 * 1000;
+    const scheduledEndMs = exam.scheduledEnd
+      ? Date.parse(exam.scheduledEnd)
+      : Number.NaN;
+    const endMs = !Number.isNaN(scheduledEndMs)
+      ? Math.min(durationEndMs, scheduledEndMs)
+      : durationEndMs;
 
     const updateTimer = () => {
       const diffSec = Math.floor((endMs - Date.now()) / 1000);

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Link, useOutletContext } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -49,9 +49,18 @@ interface QuestionLiveRow {
 export default function AdminMonitorPage() {
   const { attempts, exams, refreshAll } = useOutletContext<AdminOutletContext>();
   const toast = useToast();
+  const [searchParams] = useSearchParams();
+  const initialExamParam = searchParams.get('examId') || 'all';
 
   const [viewMode, setViewMode] = useState<MonitorViewMode>('students');
-  const [selectedExamId, setSelectedExamId] = useState('all');
+  const [selectedExamId, setSelectedExamId] = useState(initialExamParam);
+
+  useEffect(() => {
+    const param = searchParams.get('examId');
+    if (param) {
+      setSelectedExamId(param);
+    }
+  }, [searchParams]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);

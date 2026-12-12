@@ -44,8 +44,15 @@ create table if not exists public.exa_exams (
   passing_score integer not null default 75,
   status text not null check (status in ('draft', 'active', 'closed')) default 'active',
   shuffle_questions boolean not null default false,
+  scheduled_start timestamptz,
+  scheduled_end timestamptz,
   created_at timestamptz not null default now()
 );
+
+alter table public.exa_exams
+  add column if not exists scheduled_start timestamptz;
+alter table public.exa_exams
+  add column if not exists scheduled_end timestamptz;
 
 create table if not exists public.exa_questions (
   id text primary key,

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Eye,
@@ -14,6 +15,11 @@ import {
   type StudentLoginExam,
   type StudentSessionUser,
 } from '../lib/api';
+import {
+  formatCountdownToStart,
+  formatScheduleRange,
+  getExamScheduleState,
+} from '../lib/schedule';
 import { useAppSettings } from '../lib/settingsContext';
 import { useToast } from '../lib/toastContext';
 
@@ -49,6 +55,20 @@ export default function StudentPortalPage() {
   const [loading, setLoading] = useState(false);
   const [startingExamId, setStartingExamId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasScheduledExam = exams.some(
+    (exam) => Boolean(exam.scheduledStart || exam.scheduledEnd),
+  );
+
+  useEffect(() => {
+    if (!student || !hasScheduledExam) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [student, hasScheduledExam]);
 
   useEffect(() => {
     if (!creds || student) return;
@@ -429,6 +449,16 @@ export default function StudentPortalPage() {
                 exam.existingAttemptStatus !== 'in_progress';
               const isInProgress = exam.existingAttemptStatus === 'in_progress';
               const isBlocked = isInProgress && Boolean(exam.existingAttemptBlocked);
+              const hasSchedule = Boolean(
+                exam.scheduledStart || exam.scheduledEnd,
+              );
+              const scheduleState = getExamScheduleState(exam, nowMs);
+              const isUpcoming =
+                !isCompleted && !isInProgress && scheduleState === 'upcoming';
+              const isEndedLocked =
+                !isCompleted && !isInProgress && scheduleState === 'ended';
+              const isEndedInProgress =
+                !isCompleted && isInProgress && scheduleState === 'ended';
 
               return (
                 <div
@@ -453,19 +483,53 @@ export default function StudentPortalPage() {
                     <h2 className="mt-1.5 font-display text-lg font-bold text-slate-900 leading-snug">
                       {exam.title}
                     </h2>
+                    {hasSchedule && (
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                          <CalendarClock
+                            className="h-3.5 w-3.5 shrink-0 text-slate-500"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {formatScheduleRange(
+                              exam.scheduledStart,
+                              exam.scheduledEnd,
+                            )}
+                          </span>
+                        </span>
+                        {scheduleState === 'upcoming' && (
+                          <span className="font-semibold text-amber-700">
+                            · Belum Dimulai
+                          </span>
+                        )}
+                        {scheduleState === 'ended' && !isCompleted && (
+                          <span className="font-semibold text-red-700">
+                            · Jadwal Berakhir
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <button
                     type="button"
-                    disabled={startingExamId === exam.id}
+                    disabled={
+                      startingExamId === exam.id || isUpcoming || isEndedLocked
+                    }
                     onClick={() => void handleOpenExam(exam)}
                     className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-all ${
                       isCompleted
                         ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                         : isBlocked
                           ? 'border border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
-                          : 'bg-app-accent'
-                    } disabled:opacity-50`}
+                          : isUpcoming
+                            ? 'border border-amber-200 bg-amber-50 text-amber-900 cursor-not-allowed'
+                            : isEndedLocked
+                              ? 'border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                              : isEndedInProgress
+                                ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                : 'bg-app-accent'
+                    } ${startingExamId === exam.id ? 'opacity-60' : ''}`}
                   >
                     {isCompleted ? (
                       <>
@@ -476,6 +540,30 @@ export default function StudentPortalPage() {
                       <>
                         <ShieldAlert className="h-4 w-4" aria-hidden="true" />
                         <span>Sesi Terblokir · Periksa Status</span>
+                      </>
+                    ) : isUpcoming ? (
+                      <>
+                        <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                        <span className="font-mono tabular-nums">
+                          Mulai dalam{' '}
+                          {exam.scheduledStart
+                            ? formatCountdownToStart(exam.scheduledStart, nowMs)
+                            : '--:--:--'}
+                        </span>
+                      </>
+                    ) : isEndedLocked ? (
+                      <>
+                        <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                        <span>Jadwal Ujian Berakhir</span>
+                      </>
+                    ) : isEndedInProgress ? (
+                      <>
+                        <span>
+                          {startingExamId === exam.id
+                            ? 'Memproses Hasil...'
+                            : 'Jadwal Berakhir · Lihat Hasil'}
+                        </span>
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
                       </>
                     ) : (
                       <>

@@ -7,6 +7,7 @@ import AdminMonitorPage from './pages/AdminMonitorPage';
 import AdminParticipantsPage from './pages/AdminParticipantsPage';
 import AdminQuestionsPage from './pages/AdminQuestionsPage';
 import AdminRecapPage from './pages/AdminRecapPage';
+import AdminSchedulePage from './pages/AdminSchedulePage';
 import AdminSettingsPage from './pages/AdminSettingsPage';
 import ExamResultPage from './pages/ExamResultPage';
 import ExamRoomPage from './pages/ExamRoomPage';
@@ -29,6 +30,7 @@ export default function App() {
               <Route index element={<AdminMonitorPage />} />
               <Route path="peserta" element={<AdminParticipantsPage />} />
               <Route path="soal" element={<AdminQuestionsPage />} />
+              <Route path="jadwal" element={<AdminSchedulePage />} />
               <Route path="rekap" element={<AdminRecapPage />} />
               <Route path="rekap/:attemptId" element={<AdminAttemptDetailPage />} />
               <Route path="pengaturan" element={<AdminSettingsPage />} />

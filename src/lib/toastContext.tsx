@@ -46,6 +46,13 @@ const ToastContext = createContext<ToastContextValue>({
 
 const MAX_TOASTS = 4;
 
+const DEFAULT_TITLES: Record<ToastType, string> = {
+  success: 'Berhasil',
+  error: 'Terjadi Kesalahan',
+  warning: 'Perhatian',
+  info: 'Informasi',
+};
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
@@ -60,7 +67,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const push = useCallback(
-    (type: ToastType, message: string, title?: string, durationMs = 4500) => {
+    (type: ToastType, message: string, title?: string, durationMs = 4800) => {
       const id = `toast-${Date.now().toString(36)}-${Math.random()
         .toString(36)
         .slice(2, 7)}`;
@@ -102,10 +109,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const apiValue = useMemo<ToastContextValue>(
     () => ({
-      success: (message, title) => push('success', message, title, 4200),
-      error: (message, title) => push('error', message, title, 5600),
-      warning: (message, title) => push('warning', message, title, 5200),
-      info: (message, title) => push('info', message, title, 4200),
+      success: (message, title) => push('success', message, title, 4500),
+      error: (message, title) => push('error', message, title, 6000),
+      warning: (message, title) => push('warning', message, title, 5500),
+      info: (message, title) => push('info', message, title, 4500),
       dismiss,
     }),
     [push, dismiss],
@@ -117,61 +124,77 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         aria-label="Notifikasi aplikasi"
-        className="no-print pointer-events-none fixed top-3 inset-x-3 sm:top-4 sm:left-auto sm:right-4 sm:w-full sm:max-w-sm z-[70] flex flex-col gap-2.5"
+        className="no-print pointer-events-none fixed top-3 inset-x-3 sm:top-5 sm:left-auto sm:right-5 sm:w-full sm:max-w-md z-[80] flex flex-col gap-3"
       >
         {toasts.map((item) => {
           const isError = item.type === 'error';
           const isWarning = item.type === 'warning';
           const isSuccess = item.type === 'success';
 
-          const style = isError
-            ? 'border-red-200 bg-white text-slate-900'
+          const containerTone = isError
+            ? 'bg-red-950 border-red-700 text-white'
             : isWarning
-              ? 'border-amber-300 bg-white text-slate-900'
+              ? 'bg-amber-950 border-amber-600 text-white'
               : isSuccess
-                ? 'border-emerald-200 bg-white text-slate-900'
-                : 'border-slate-200 bg-white text-slate-900';
+                ? 'bg-emerald-950 border-emerald-700 text-white'
+                : 'bg-slate-900 border-slate-700 text-white';
+
+          const iconBoxTone = isError
+            ? 'bg-red-500/20 text-red-300'
+            : isWarning
+              ? 'bg-amber-500/20 text-amber-300'
+              : isSuccess
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-sky-500/20 text-sky-300';
+
+          const messageTone = isError
+            ? 'text-red-50'
+            : isWarning
+              ? 'text-amber-50'
+              : isSuccess
+                ? 'text-emerald-50'
+                : 'text-slate-100';
+
+          const heading = item.title || DEFAULT_TITLES[item.type];
 
           return (
             <div
               key={item.id}
               role={isError ? 'alert' : 'status'}
-              className={`pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 shadow-lg shadow-slate-900/8 transition-all ${style}`}
+              className={`pointer-events-auto flex items-start gap-3.5 rounded-2xl border px-4 py-4 shadow-2xl shadow-slate-950/30 ring-1 ring-black/10 transition-all ${containerTone}`}
             >
-              <div className="mt-0.5 shrink-0">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconBoxTone}`}
+              >
                 {isError ? (
-                  <AlertCircle className="h-4 w-4 text-red-600" aria-hidden="true" />
+                  <AlertCircle className="h-5 w-5" aria-hidden="true" />
                 ) : isWarning ? (
-                  <AlertTriangle
-                    className="h-4 w-4 text-amber-600"
-                    aria-hidden="true"
-                  />
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
                 ) : isSuccess ? (
-                  <CheckCircle2
-                    className="h-4 w-4 text-emerald-600"
-                    aria-hidden="true"
-                  />
+                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
                 ) : (
-                  <Info className="h-4 w-4 text-app-accent" aria-hidden="true" />
+                  <Info className="h-5 w-5" aria-hidden="true" />
                 )}
               </div>
 
-              <div className="min-w-0 flex-1 text-xs leading-relaxed">
-                {item.title && (
-                  <p className="font-display font-bold text-slate-900 mb-0.5">
-                    {item.title}
-                  </p>
-                )}
-                <p className="text-slate-700 break-words">{item.message}</p>
+              <div className="min-w-0 flex-1 pt-0.5">
+                <p className="font-display text-sm font-bold tracking-tight text-white leading-snug">
+                  {heading}
+                </p>
+                <p
+                  className={`mt-0.5 text-sm leading-relaxed break-words ${messageTone}`}
+                >
+                  {item.message}
+                </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => dismiss(item.id)}
                 aria-label="Tutup notifikasi"
-                className="inline-flex h-8 w-8 -mr-1 -mt-1 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="inline-flex h-9 w-9 -mr-1 -mt-1 shrink-0 items-center justify-center rounded-xl text-white/75 hover:bg-white/15 hover:text-white transition-colors"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                <X className="h-4.5 w-4.5" aria-hidden="true" />
               </button>
             </div>
           );

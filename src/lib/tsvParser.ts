@@ -134,6 +134,17 @@ export interface ParsedExamPackageRow {
   maxScore: number;
   passingScore: number;
   status: ExamStatus;
+  scheduledStart?: string | null;
+  scheduledEnd?: string | null;
+}
+
+function parseOptionalScheduleCell(raw?: string): string | null {
+  const val = (raw || '').trim();
+  if (!val || val === '-') return null;
+  const normalized = val.includes('T') ? val : val.replace(' ', 'T');
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
 }
 
 export function parseExamPackagesTsv(tsvText: string): {
@@ -171,9 +182,22 @@ export function parseExamPackagesTsv(tsvText: string): {
         : rawStatus === 'closed' || rawStatus === 'ditutup'
           ? 'closed'
           : 'active';
+    const scheduledStart = parseOptionalScheduleCell(cols[8]);
+    const scheduledEnd = parseOptionalScheduleCell(cols[9]);
 
     if (!title || !subject || !className) {
       errors.push(`Baris ${i + 1}: Judul, Mapel, dan Kelas tidak boleh kosong.`);
+      continue;
+    }
+
+    if (
+      scheduledStart &&
+      scheduledEnd &&
+      Date.parse(scheduledEnd) <= Date.parse(scheduledStart)
+    ) {
+      errors.push(
+        `Baris ${i + 1}: Jadwal selesai harus lebih akhir dari jadwal mulai.`,
+      );
       continue;
     }
 
@@ -186,6 +210,8 @@ export function parseExamPackagesTsv(tsvText: string): {
       maxScore,
       passingScore,
       status,
+      scheduledStart,
+      scheduledEnd,
     });
   }
 

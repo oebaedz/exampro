@@ -122,7 +122,11 @@ export class LocalFileRepository implements ExamRepository {
                 ? parsed.adminPasscode.trim()
                 : DEFAULT_ADMIN_PASSCODE,
             participants: parsed.participants,
-            exams: parsed.exams,
+            exams: parsed.exams.map((ex) => ({
+              ...ex,
+              scheduledStart: ex.scheduledStart ?? null,
+              scheduledEnd: ex.scheduledEnd ?? null,
+            })),
             attempts: parsed.attempts.map((a) => ({
               ...a,
               isBlocked: Boolean(a.isBlocked),
@@ -397,6 +401,8 @@ interface ExaExamRow {
   passing_score: number;
   status: ExamStatus;
   shuffle_questions: boolean;
+  scheduled_start?: string | null;
+  scheduled_end?: string | null;
   created_at: string;
 }
 
@@ -486,6 +492,8 @@ function mapExamRow(row: ExaExamRow, questions: Question[]): Exam {
     passingScore: Number(row.passing_score) ?? 75,
     status: row.status,
     shuffleQuestions: Boolean(row.shuffle_questions),
+    scheduledStart: row.scheduled_start ?? null,
+    scheduledEnd: row.scheduled_end ?? null,
     createdAt: row.created_at,
     questions,
   };
@@ -654,7 +662,7 @@ export class SupabaseRepository implements ExamRepository {
   }
 
   private async insertExamAndQuestions(exam: Exam): Promise<void> {
-    const { error: examErr } = await this.supabase.from('exa_exams').upsert({
+    const basePayload = {
       id: exam.id,
       title: exam.title,
       subject: exam.subject,
@@ -666,8 +674,34 @@ export class SupabaseRepository implements ExamRepository {
       status: exam.status,
       shuffle_questions: exam.shuffleQuestions,
       created_at: exam.createdAt,
+    };
+
+    const { error: examErr } = await this.supabase.from('exa_exams').upsert({
+      ...basePayload,
+      scheduled_start: exam.scheduledStart ?? null,
+      scheduled_end: exam.scheduledEnd ?? null,
     });
-    if (examErr) throw examErr;
+    if (examErr) {
+      const code = (examErr as { code?: string }).code || '';
+      const isMissingScheduleCol =
+        code === '42703' ||
+        code === 'PGRST204' ||
+        examErr.message?.includes('scheduled_start') ||
+        examErr.message?.includes('scheduled_end');
+      if (isMissingScheduleCol) {
+        if (exam.scheduledStart || exam.scheduledEnd) {
+          throw new Error(
+            'Kolom jadwal ujian (scheduled_start / scheduled_end) belum tersedia di tabel exa_exams. Jalankan ulang supabase/schema.sql di SQL Editor Supabase.',
+          );
+        }
+        const { error: fallbackErr } = await this.supabase
+          .from('exa_exams')
+          .upsert(basePayload);
+        if (fallbackErr) throw fallbackErr;
+      } else {
+        throw examErr;
+      }
+    }
 
     const { error: delErr } = await this.supabase
       .from('exa_questions')

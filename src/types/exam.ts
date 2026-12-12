@@ -29,6 +29,8 @@ export interface Exam {
   passingScore: number;
   status: ExamStatus;
   shuffleQuestions: boolean;
+  scheduledStart?: string | null;
+  scheduledEnd?: string | null;
   createdAt: string;
   questions: Question[];
 }

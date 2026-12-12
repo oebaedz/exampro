@@ -22,6 +22,22 @@ function timingSafeVerify(input: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function normalizeScheduleIso(val: unknown): string | null {
+  if (typeof val !== 'string' || !val.trim()) return null;
+  const d = new Date(val.trim());
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
+function formatServerScheduleLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('id-ID', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
 export function createServiceSupabaseClient(): SupabaseClient | null {
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -504,6 +520,19 @@ export function createApiApp(options?: {
         return;
       }
 
+      const scheduledStart = normalizeScheduleIso(body.scheduledStart);
+      const scheduledEnd = normalizeScheduleIso(body.scheduledEnd);
+      if (
+        scheduledStart &&
+        scheduledEnd &&
+        Date.parse(scheduledEnd) <= Date.parse(scheduledStart)
+      ) {
+        res.status(400).json({
+          error: 'Waktu selesai jadwal harus lebih akhir dari waktu mulai.',
+        });
+        return;
+      }
+
       const newExam: Exam = {
         id: `exam-${crypto.randomUUID().slice(0, 8)}`,
         title: body.title.trim(),
@@ -515,6 +544,8 @@ export function createApiApp(options?: {
         passingScore: Number(body.passingScore) || 75,
         status: body.status || 'active',
         shuffleQuestions: Boolean(body.shuffleQuestions),
+        scheduledStart,
+        scheduledEnd,
         createdAt: new Date().toISOString(),
         questions: Array.isArray(body.questions) ? body.questions : [],
       };
@@ -525,7 +556,11 @@ export function createApiApp(options?: {
       res.status(201).json({ exam: saved });
     } catch (err) {
       console.error('Create exam error:', err);
-      res.status(500).json({ error: 'Gagal membuat paket ujian.' });
+      const msg =
+        err instanceof Error && err.message.includes('scheduled_')
+          ? err.message
+          : 'Gagal membuat paket ujian.';
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -550,6 +585,8 @@ export function createApiApp(options?: {
         ) {
           continue;
         }
+        const scheduledStart = normalizeScheduleIso(body.scheduledStart);
+        const scheduledEnd = normalizeScheduleIso(body.scheduledEnd);
         createdList.push({
           id: `exam-${crypto.randomUUID().slice(0, 8)}`,
           title: body.title.trim(),
@@ -562,6 +599,8 @@ export function createApiApp(options?: {
             Number(body.passingScore) >= 0 ? Number(body.passingScore) : 75,
           status: body.status || 'active',
           shuffleQuestions: Boolean(body.shuffleQuestions),
+          scheduledStart,
+          scheduledEnd,
           createdAt: new Date().toISOString(),
           questions: [],
         });
@@ -577,7 +616,11 @@ export function createApiApp(options?: {
         .json({ createdCount: createdList.length, exams: createdList });
     } catch (err) {
       console.error('Import exams TSV error:', err);
-      res.status(500).json({ error: 'Gagal mengimpor paket ujian.' });
+      const msg =
+        err instanceof Error && err.message.includes('scheduled_')
+          ? err.message
+          : 'Gagal mengimpor paket ujian.';
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -593,6 +636,26 @@ export function createApiApp(options?: {
         return;
       }
       const body = req.body as Partial<Exam>;
+
+      const nextScheduledStart =
+        body.scheduledStart !== undefined
+          ? normalizeScheduleIso(body.scheduledStart)
+          : (existing.scheduledStart ?? null);
+      const nextScheduledEnd =
+        body.scheduledEnd !== undefined
+          ? normalizeScheduleIso(body.scheduledEnd)
+          : (existing.scheduledEnd ?? null);
+
+      if (
+        nextScheduledStart &&
+        nextScheduledEnd &&
+        Date.parse(nextScheduledEnd) <= Date.parse(nextScheduledStart)
+      ) {
+        res.status(400).json({
+          error: 'Waktu selesai jadwal harus lebih akhir dari waktu mulai.',
+        });
+        return;
+      }
 
       const updated: Exam = {
         ...existing,
@@ -620,6 +683,8 @@ export function createApiApp(options?: {
           body.shuffleQuestions !== undefined
             ? Boolean(body.shuffleQuestions)
             : existing.shuffleQuestions,
+        scheduledStart: nextScheduledStart,
+        scheduledEnd: nextScheduledEnd,
         questions: Array.isArray(body.questions)
           ? body.questions.map((q, i) => ({
               ...q,
@@ -636,7 +701,11 @@ export function createApiApp(options?: {
       res.json({ exam: saved });
     } catch (err) {
       console.error('Update exam error:', err);
-      res.status(500).json({ error: 'Gagal memperbarui paket ujian.' });
+      const msg =
+        err instanceof Error && err.message.includes('scheduled_')
+          ? err.message
+          : 'Gagal memperbarui paket ujian.';
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -753,11 +822,26 @@ export function createApiApp(options?: {
         participant.participantNumber,
       );
 
+      const nowMs = Date.now();
+      const startMs = exam.scheduledStart ? Date.parse(exam.scheduledStart) : NaN;
+      const endMs = exam.scheduledEnd ? Date.parse(exam.scheduledEnd) : NaN;
+
       if (existing) {
         if (existing.status !== 'in_progress') {
           res.json({
             attempt: existing,
             exam: stripCorrectAnswers(exam, existing.questionOrder),
+            alreadySubmitted: true,
+          });
+          return;
+        }
+        if (!Number.isNaN(endMs) && nowMs > endMs) {
+          gradeAttempt(existing, exam, true);
+          const savedExpired = await repo.saveAttempt(existing);
+          await notifier.notifyAttemptUpdated(savedExpired, 'attempt:submitted');
+          res.json({
+            attempt: savedExpired,
+            exam: stripCorrectAnswers(exam, savedExpired.questionOrder),
             alreadySubmitted: true,
           });
           return;
@@ -770,6 +854,19 @@ export function createApiApp(options?: {
           attempt: saved,
           exam: stripCorrectAnswers(exam, saved.questionOrder),
           resumed: true,
+        });
+        return;
+      }
+
+      if (!Number.isNaN(startMs) && nowMs < startMs) {
+        res.status(403).json({
+          error: `Ujian belum dimulai. Jadwal mulai: ${formatServerScheduleLabel(exam.scheduledStart!)}.`,
+        });
+        return;
+      }
+      if (!Number.isNaN(endMs) && nowMs > endMs) {
+        res.status(403).json({
+          error: `Jadwal ujian ini sudah berakhir (${formatServerScheduleLabel(exam.scheduledEnd!)}).`,
         });
         return;
       }
