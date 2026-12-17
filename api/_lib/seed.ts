@@ -25,6 +25,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tabSwitchLimit: 1,
   loginSubtitle:
     'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
+  scheduleDocumentTitle: 'JADWAL PELAKSANAAN UJIAN',
+  signerCity: '',
+  signerTitle: 'Kepala Sekolah',
+  signerName: '',
+  signerNip: '',
 };
 
 const SAMPLE_MILK_POSTER_SVG =

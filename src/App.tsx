@@ -11,6 +11,7 @@ import AdminSchedulePage from './pages/AdminSchedulePage';
 import AdminSettingsPage from './pages/AdminSettingsPage';
 import ExamResultPage from './pages/ExamResultPage';
 import ExamRoomPage from './pages/ExamRoomPage';
+import PublicSchedulePage from './pages/PublicSchedulePage';
 import StudentPortalPage from './pages/StudentPortalPage';
 
 export default function App() {
@@ -20,6 +21,7 @@ export default function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<StudentPortalPage />} />
+            <Route path="/jadwal" element={<PublicSchedulePage />} />
             <Route path="/ujian/:examId" element={<ExamRoomPage />} />
             <Route
               path="/ujian/:examId/hasil/:attemptId"

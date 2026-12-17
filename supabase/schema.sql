@@ -13,6 +13,11 @@ create table if not exists public.exa_setting (
   tab_switch_limit integer not null default 1,
   login_subtitle text not null default 'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
   admin_passcode text not null default 'ADMIN2026',
+  schedule_document_title text not null default 'JADWAL PELAKSANAAN UJIAN',
+  signer_city text not null default '',
+  signer_title text not null default 'Kepala Sekolah',
+  signer_name text not null default '',
+  signer_nip text not null default '',
   updated_at timestamptz not null default now()
 );
 
@@ -21,6 +26,16 @@ alter table public.exa_setting
   add column if not exists tab_switch_limit integer not null default 1;
 alter table public.exa_setting
   add column if not exists admin_passcode text not null default 'ADMIN2026';
+alter table public.exa_setting
+  add column if not exists schedule_document_title text not null default 'JADWAL PELAKSANAAN UJIAN';
+alter table public.exa_setting
+  add column if not exists signer_city text not null default '';
+alter table public.exa_setting
+  add column if not exists signer_title text not null default 'Kepala Sekolah';
+alter table public.exa_setting
+  add column if not exists signer_name text not null default '';
+alter table public.exa_setting
+  add column if not exists signer_nip text not null default '';
 
 create table if not exists public.exa_participants (
   id text primary key,

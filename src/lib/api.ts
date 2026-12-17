@@ -3,6 +3,7 @@ import type {
   AttemptResultDetail,
   Exam,
   OptionKey,
+  PublicScheduleItem,
   Question,
   StudentAttempt,
   StudentParticipant,
@@ -67,6 +68,10 @@ export interface StudentSessionUser {
 export const api = {
   getSettings() {
     return requestJson<{ settings: AppSettings }>('/api/settings');
+  },
+
+  getPublicSchedule() {
+    return requestJson<{ exams: PublicScheduleItem[] }>('/api/public/schedule');
   },
 
   updateSettings(payload: Partial<AppSettings> & { newAdminPasscode?: string }) {

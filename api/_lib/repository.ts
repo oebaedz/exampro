@@ -379,6 +379,58 @@ interface ExaSettingRow {
   block_tab_switch: boolean;
   tab_switch_limit?: number | null;
   login_subtitle: string;
+  schedule_document_title?: string | null;
+  signer_city?: string | null;
+  signer_title?: string | null;
+  signer_name?: string | null;
+  signer_nip?: string | null;
+}
+
+function isMissingSignerColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = (err as { message?: string }).message || '';
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('schedule_document_title') ||
+    msg.includes('signer_city') ||
+    msg.includes('signer_title') ||
+    msg.includes('signer_name') ||
+    msg.includes('signer_nip')
+  );
+}
+
+function parseSignerMetaFallback(raw?: string | null): {
+  signerTitle: string;
+  signerName: string;
+  signerNip: string;
+} {
+  if (!raw) {
+    return {
+      signerTitle: DEFAULT_SETTINGS.signerTitle,
+      signerName: DEFAULT_SETTINGS.signerName,
+      signerNip: DEFAULT_SETTINGS.signerNip,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw) as {
+      signerTitle?: string;
+      signerName?: string;
+      signerNip?: string;
+    };
+    return {
+      signerTitle: parsed.signerTitle ?? DEFAULT_SETTINGS.signerTitle,
+      signerName: parsed.signerName ?? '',
+      signerNip: parsed.signerNip ?? '',
+    };
+  } catch {
+    return {
+      signerTitle: DEFAULT_SETTINGS.signerTitle,
+      signerName: '',
+      signerNip: '',
+    };
+  }
 }
 
 interface ExaParticipantRow {
@@ -454,6 +506,12 @@ function mapSettingRow(row: ExaSettingRow): AppSettings {
     blockTabSwitch: Boolean(row.block_tab_switch),
     tabSwitchLimit: Math.max(1, Number(row.tab_switch_limit) || 1),
     loginSubtitle: row.login_subtitle ?? DEFAULT_SETTINGS.loginSubtitle,
+    scheduleDocumentTitle:
+      row.schedule_document_title ?? DEFAULT_SETTINGS.scheduleDocumentTitle,
+    signerCity: row.signer_city ?? DEFAULT_SETTINGS.signerCity,
+    signerTitle: row.signer_title ?? DEFAULT_SETTINGS.signerTitle,
+    signerName: row.signer_name ?? DEFAULT_SETTINGS.signerName,
+    signerNip: row.signer_nip ?? DEFAULT_SETTINGS.signerNip,
   };
 }
 
@@ -764,10 +822,49 @@ export class SupabaseRepository implements ExamRepository {
     const { data, error } = await this.supabase
       .from('exa_setting')
       .select(
-        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
       )
       .eq('id', 'default')
       .maybeSingle();
+
+    if (error && isMissingSignerColumnError(error)) {
+      const [{ data: baseRow, error: baseErr }, { data: printRow }] =
+        await Promise.all([
+          this.supabase
+            .from('exa_setting')
+            .select(
+              'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+            )
+            .eq('id', 'default')
+            .maybeSingle(),
+          this.supabase
+            .from('exa_setting')
+            .select('id, app_name, school_name, login_subtitle')
+            .eq('id', 'schedule_print')
+            .maybeSingle(),
+        ]);
+
+      if (baseErr) throw baseErr;
+      if (!baseRow) return { ...DEFAULT_SETTINGS };
+      const base = mapSettingRow(baseRow as ExaSettingRow);
+      if (printRow) {
+        const meta = parseSignerMetaFallback(
+          (printRow as { login_subtitle?: string | null }).login_subtitle,
+        );
+        return {
+          ...base,
+          scheduleDocumentTitle:
+            (printRow as { app_name?: string | null }).app_name ||
+            DEFAULT_SETTINGS.scheduleDocumentTitle,
+          signerCity:
+            (printRow as { school_name?: string | null }).school_name ?? '',
+          signerTitle: meta.signerTitle,
+          signerName: meta.signerName,
+          signerNip: meta.signerNip,
+        };
+      }
+      return base;
+    }
 
     if (error) throw error;
     if (!data) return { ...DEFAULT_SETTINGS };
@@ -787,12 +884,68 @@ export class SupabaseRepository implements ExamRepository {
         block_tab_switch: next.blockTabSwitch,
         tab_switch_limit: next.tabSwitchLimit,
         login_subtitle: next.loginSubtitle,
+        schedule_document_title: next.scheduleDocumentTitle,
+        signer_city: next.signerCity,
+        signer_title: next.signerTitle,
+        signer_name: next.signerName,
+        signer_nip: next.signerNip,
         updated_at: new Date().toISOString(),
       })
       .select(
-        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
       )
       .single();
+
+    if (error && isMissingSignerColumnError(error)) {
+      const [{ data: baseData, error: baseErr }, { error: printErr }] =
+        await Promise.all([
+          this.supabase
+            .from('exa_setting')
+            .upsert({
+              id: 'default',
+              app_name: next.appName,
+              school_name: next.schoolName,
+              logo_data_url: next.logoDataUrl,
+              accent_color: next.accentColor,
+              block_tab_switch: next.blockTabSwitch,
+              tab_switch_limit: next.tabSwitchLimit,
+              login_subtitle: next.loginSubtitle,
+              updated_at: new Date().toISOString(),
+            })
+            .select(
+              'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle',
+            )
+            .single(),
+          this.supabase.from('exa_setting').upsert({
+            id: 'schedule_print',
+            app_name:
+              next.scheduleDocumentTitle ||
+              DEFAULT_SETTINGS.scheduleDocumentTitle,
+            school_name: next.signerCity,
+            logo_data_url: '',
+            accent_color: next.accentColor,
+            block_tab_switch: true,
+            tab_switch_limit: 1,
+            login_subtitle: JSON.stringify({
+              signerTitle: next.signerTitle,
+              signerName: next.signerName,
+              signerNip: next.signerNip,
+            }),
+            updated_at: new Date().toISOString(),
+          }),
+        ]);
+
+      if (baseErr) throw baseErr;
+      if (printErr) throw printErr;
+      return {
+        ...mapSettingRow(baseData as ExaSettingRow),
+        scheduleDocumentTitle: next.scheduleDocumentTitle,
+        signerCity: next.signerCity,
+        signerTitle: next.signerTitle,
+        signerName: next.signerName,
+        signerNip: next.signerNip,
+      };
+    }
 
     if (error) throw error;
     return mapSettingRow(data as ExaSettingRow);

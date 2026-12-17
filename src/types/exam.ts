@@ -52,6 +52,22 @@ export interface AppSettings {
   blockTabSwitch: boolean;
   tabSwitchLimit: number;
   loginSubtitle: string;
+  scheduleDocumentTitle: string;
+  signerCity: string;
+  signerTitle: string;
+  signerName: string;
+  signerNip: string;
+}
+
+export interface PublicScheduleItem {
+  id: string;
+  title: string;
+  subject: string;
+  className: string;
+  durationMinutes: number;
+  questionCount: number;
+  scheduledStart?: string | null;
+  scheduledEnd?: string | null;
 }
 
 export type AttemptStatus = 'in_progress' | 'submitted' | 'timed_out';

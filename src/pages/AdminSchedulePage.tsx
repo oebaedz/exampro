@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
+import QRCode from 'qrcode';
 import {
   Activity,
   AlertTriangle,
@@ -9,8 +10,10 @@ import {
   CalendarPlus,
   CheckSquare,
   Clock,
+  ExternalLink,
   Layers,
   Loader2,
+  Printer,
   Search,
   Square,
   X,
@@ -19,11 +22,13 @@ import type { AdminOutletContext } from '../components/AdminLayout';
 import { api } from '../lib/api';
 import {
   formatCountdownToStart,
+  formatIndonesianFullDate,
   formatScheduleRange,
   fromDateTimeLocalInput,
   getExamScheduleState,
   toDateTimeLocalInput,
 } from '../lib/schedule';
+import { useAppSettings } from '../lib/settingsContext';
 import { useToast } from '../lib/toastContext';
 import type { Exam, ExamStatus } from '../types/exam';
 
@@ -219,6 +224,7 @@ function addMinutesToLocalInput(localValue: string, minutes: number): string {
 
 export default function AdminSchedulePage() {
   const { exams, refreshAll } = useOutletContext<AdminOutletContext>();
+  const { settings } = useAppSettings();
   const toast = useToast();
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -264,6 +270,21 @@ export default function AdminSchedulePage() {
     done: number;
     total: number;
   } | null>(null);
+
+  // Print Schedule Modal & Options
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [printDocTitle, setPrintDocTitle] = useState(
+    settings.scheduleDocumentTitle || 'JADWAL PELAKSANAAN UJIAN',
+  );
+  const [printSubtitle, setPrintSubtitle] = useState('');
+  const [printScope, setPrintScope] = useState<'current' | 'all_scheduled'>(
+    'current',
+  );
+  const [printOnlyActive, setPrintOnlyActive] = useState(true);
+  const [printGroupBy, setPrintGroupBy] = useState<'date' | 'class'>('date');
+  const [printShowDetails, setPrintShowDetails] = useState(false);
+  const [printShowSignature, setPrintShowSignature] = useState(true);
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
   // Live 1s clock when any scheduled exam exists
   const scheduledExams = useMemo(
@@ -487,6 +508,164 @@ export default function AdminSchedulePage() {
       .filter((exam) => matchesCommonFilters(exam))
       .sort((a, b) => a.title.localeCompare(b.title, 'id'));
   }, [unscheduledExams, statusFilter, classFilter, searchQuery]);
+
+  const publicScheduleUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/jadwal';
+    return `${window.location.origin}/jadwal`;
+  }, []);
+
+  useEffect(() => {
+    if (!showPrintModal) return;
+    let cancelled = false;
+    QRCode.toDataURL(publicScheduleUrl, {
+      width: 240,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showPrintModal, publicScheduleUrl]);
+
+  function openPrintScheduleModal() {
+    setPrintDocTitle(
+      settings.scheduleDocumentTitle || 'JADWAL PELAKSANAAN UJIAN',
+    );
+    const classPart =
+      classFilter !== 'all' ? ` · Kelas ${classFilter}` : '';
+    if (activeTab === 'scheduled') {
+      if (dateMode === 'day') {
+        const dLabel = parseDateKeyToLocal(selectedDate).toLocaleDateString(
+          'id-ID',
+          {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+          },
+        );
+        setPrintSubtitle(`${dLabel}${classPart}`);
+        setPrintScope('current');
+      } else if (dateMode === 'week') {
+        setPrintSubtitle(`Periode 7 Hari Ke Depan${classPart}`);
+        setPrintScope('current');
+      } else {
+        setPrintSubtitle(`Seluruh Agenda Terjadwal${classPart}`);
+        setPrintScope('all_scheduled');
+      }
+    } else {
+      setPrintSubtitle(`Seluruh Agenda Terjadwal${classPart}`);
+      setPrintScope('all_scheduled');
+    }
+    setShowPrintModal(true);
+  }
+
+  const printableExams = useMemo(() => {
+    const base =
+      printScope === 'all_scheduled' || activeTab === 'unscheduled'
+        ? scheduledExams
+        : filteredScheduledExams;
+
+    return base
+      .filter((exam) => (printOnlyActive ? exam.status === 'active' : true))
+      .slice()
+      .sort((a, b) => {
+        const diff = getSortTimestamp(a) - getSortTimestamp(b);
+        if (diff !== 0) return diff;
+        return a.title.localeCompare(b.title, 'id');
+      });
+  }, [
+    printScope,
+    activeTab,
+    scheduledExams,
+    filteredScheduledExams,
+    printOnlyActive,
+  ]);
+
+  const printableDateGroups = useMemo(() => {
+    if (printGroupBy !== 'date') return [];
+    const map = new Map<string, Exam[]>();
+    for (const exam of printableExams) {
+      const key =
+        printScope === 'current' &&
+        activeTab === 'scheduled' &&
+        dateMode === 'day'
+          ? selectedDate
+          : getExamPrimaryDateKey(exam) || todayKey;
+      const list = map.get(key) || [];
+      list.push(exam);
+      map.set(key, list);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([dateKey, items]) => ({ dateKey, items }));
+  }, [
+    printGroupBy,
+    printableExams,
+    printScope,
+    activeTab,
+    dateMode,
+    selectedDate,
+    todayKey,
+  ]);
+
+  const printableClassGroups = useMemo(() => {
+    if (printGroupBy !== 'class') return [];
+    const map = new Map<string, Exam[]>();
+    for (const exam of printableExams) {
+      const tokens = isAllClassesLabel(exam.className)
+        ? ['Semua Kelas']
+        : splitClasses(exam.className);
+      const targets = tokens.length > 0 ? tokens : ['Umum'];
+      for (const cls of targets) {
+        if (
+          printScope === 'current' &&
+          classFilter !== 'all' &&
+          cls !== 'Semua Kelas' &&
+          cls !== classFilter
+        ) {
+          continue;
+        }
+        const list = map.get(cls) || [];
+        list.push(exam);
+        map.set(cls, list);
+      }
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b, 'id', { numeric: true }))
+      .map(([className, items]) => ({ className, items }));
+  }, [printGroupBy, printableExams, printScope, classFilter]);
+
+  const printTodayText = useMemo(
+    () =>
+      new Date(nowMs).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    [nowMs],
+  );
+
+  const printTimestampText = useMemo(() => {
+    const d = new Date(nowMs);
+    const datePart = d.toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const timePart = d.toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    return `${datePart}, ${timePart}`;
+  }, [nowMs]);
 
   // Selection helpers
   function toggleSelectExam(examId: string) {
@@ -897,57 +1076,68 @@ export default function AdminSchedulePage() {
     currentVisibleExams.every((e) => selectedIds.includes(e.id));
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Jadwal Ujian
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-slate-600 tabular-nums">
-            <span className="font-medium text-slate-800">
-              {liveSummary.scheduledCount} terjadwal
-            </span>
-            <span aria-hidden="true">·</span>
-            <span
-              className={
-                liveSummary.runningNow > 0
-                  ? 'font-semibold text-emerald-700'
-                  : ''
-              }
+    <>
+      <div className="no-print space-y-6">
+        {/* Header */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              Jadwal Ujian
+            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-slate-600 tabular-nums">
+              <span className="font-medium text-slate-800">
+                {liveSummary.scheduledCount} terjadwal
+              </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  liveSummary.runningNow > 0
+                    ? 'font-semibold text-emerald-700'
+                    : ''
+                }
+              >
+                {liveSummary.runningNow} sedang berlangsung
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{liveSummary.todayCount} hari ini</span>
+              <span aria-hidden="true">·</span>
+              <span>{liveSummary.unscheduledCount} belum dijadwalkan</span>
+              {conflictPairCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-red-700">
+                    {conflictPairCount} bentrok aktif
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openPrintScheduleModal}
+              disabled={scheduledExams.length === 0}
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              {liveSummary.runningNow} sedang berlangsung
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{liveSummary.todayCount} hari ini</span>
-            <span aria-hidden="true">·</span>
-            <span>{liveSummary.unscheduledCount} belum dijadwalkan</span>
-            {conflictPairCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-semibold text-red-700">
-                  {conflictPairCount} bentrok aktif
-                </span>
-              </>
-            )}
+              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Cetak Jadwal</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openBulkModal}
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {selectedIds.length > 0
+                  ? `Atur Jadwal Massal (${selectedIds.length})`
+                  : 'Atur Jadwal Massal'}
+              </span>
+            </button>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={openBulkModal}
-            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-          >
-            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {selectedIds.length > 0
-                ? `Atur Jadwal Massal (${selectedIds.length})`
-                : 'Atur Jadwal Massal'}
-            </span>
-          </button>
-        </div>
-      </div>
 
       {/* Conflict Alert Banner (only shown if active conflicts exist) */}
       {conflictPairCount > 0 && (
@@ -1754,6 +1944,446 @@ export default function AdminSchedulePage() {
           </form>
         </div>
       )}
-    </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* MODAL & LEMBAR CETAK JADWAL RESMI (A4 + QR PUBLIK + TANDA TANGAN) */}
+      {/* ================================================================= */}
+      {showPrintModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 p-4 overflow-y-auto print:static print:bg-white print:p-0 print:overflow-visible">
+          <div className="mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white p-6 space-y-6 print:max-w-none print:border-0 print:p-0 print:rounded-none">
+            {/* Toolbar Pratinjau Cetak (disembunyikan saat mencetak) */}
+            <div className="no-print space-y-4 border-b border-slate-200 pb-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    Pratinjau Cetak Jadwal Ujian ({printableExams.length} Paket)
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Atur judul, cakupan, dan kelengkapan kolom sebelum mencetak
+                    atau menyimpan sebagai PDF.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={printableExams.length === 0}
+                    onClick={() => window.print()}
+                    className="inline-flex min-h-[42px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cetak / Simpan PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrintModal(false)}
+                    aria-label="Tutup pratinjau cetak"
+                    className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Judul Dokumen
+                  </label>
+                  <input
+                    type="text"
+                    value={printDocTitle}
+                    onChange={(e) => setPrintDocTitle(e.target.value)}
+                    className="w-full min-h-[36px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Subjudul / Periode &amp; Sasaran
+                  </label>
+                  <input
+                    type="text"
+                    value={printSubtitle}
+                    onChange={(e) => setPrintSubtitle(e.target.value)}
+                    placeholder="Contoh: Semester Genap 2026"
+                    className="w-full min-h-[36px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-xs text-slate-700 pt-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-800">Cakupan:</span>
+                  <select
+                    value={printScope}
+                    onChange={(e) =>
+                      setPrintScope(
+                        e.target.value as 'current' | 'all_scheduled',
+                      )
+                    }
+                    className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="current">Sesuai Filter Halaman</option>
+                    <option value="all_scheduled">Semua Terjadwal</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-800">
+                    Kelompok:
+                  </span>
+                  <select
+                    value={printGroupBy}
+                    onChange={(e) =>
+                      setPrintGroupBy(e.target.value as 'date' | 'class')
+                    }
+                    className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="date">Per Tanggal</option>
+                    <option value="class">Per Kelas</option>
+                  </select>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={printOnlyActive}
+                    onChange={(e) => setPrintOnlyActive(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Hanya Status Aktif</span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={printShowDetails}
+                    onChange={(e) => setPrintShowDetails(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Kolom Soal &amp; Status (Proktor)</span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={printShowSignature}
+                    onChange={(e) => setPrintShowSignature(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Tanda Tangan &amp; QR Jadwal</span>
+                </label>
+              </div>
+
+              {printShowSignature && !settings.signerName && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+                  <span>
+                    Nama penandatangan belum diisi. Anda dapat melengkapinya di
+                    menu Pengaturan.
+                  </span>
+                  <Link
+                    to="/admin/pengaturan"
+                    onClick={() => setShowPrintModal(false)}
+                    className="inline-flex items-center gap-1 font-semibold text-amber-950 underline"
+                  >
+                    <span>Buka Pengaturan</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            {/* Kertas Cetak Resmi */}
+            <div className="text-slate-900 space-y-5">
+              {/* Kop Dokumen */}
+              <div className="flex items-center gap-4 border-b-2 border-slate-900 pb-4">
+                {settings.logoDataUrl && (
+                  <img
+                    src={settings.logoDataUrl}
+                    alt={settings.schoolName || settings.appName}
+                    className="h-14 w-14 object-contain shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    {settings.schoolName || settings.appName}
+                  </p>
+                  <h3 className="font-display text-lg sm:text-xl font-bold text-slate-950 leading-tight">
+                    {printDocTitle || 'JADWAL PELAKSANAAN UJIAN'}
+                  </h3>
+                  {printSubtitle && (
+                    <p className="mt-0.5 text-xs text-slate-700">
+                      {printSubtitle}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Isi Tabel Jadwal */}
+              {printableExams.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 px-6 py-10 text-center text-sm text-slate-500">
+                  Tidak ada paket ujian terjadwal yang sesuai dengan pengaturan
+                  cetak saat ini.
+                </div>
+              ) : printGroupBy === 'date' ? (
+                <div className="space-y-5">
+                  {printableDateGroups.map((group) => (
+                    <div key={group.dateKey} className="space-y-2">
+                      <p className="font-display text-xs sm:text-sm font-bold text-slate-900 border-b border-slate-300 pb-1">
+                        {formatIndonesianFullDate(
+                          parseDateKeyToLocal(group.dateKey).getTime(),
+                        )}
+                      </p>
+                      <table className="w-full border-collapse text-xs tabular-nums">
+                        <thead>
+                          <tr className="bg-slate-100 text-left text-slate-800">
+                            <th className="border border-slate-400 px-2.5 py-2 w-10 text-center font-semibold">
+                              No
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-32 font-semibold">
+                              Waktu
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 font-semibold">
+                              Mata Pelajaran / Paket Ujian
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-28 font-semibold">
+                              Kelas
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-20 text-right font-semibold">
+                              Durasi
+                            </th>
+                            {printShowDetails && (
+                              <>
+                                <th className="border border-slate-400 px-2.5 py-2 w-16 text-right font-semibold">
+                                  Soal
+                                </th>
+                                <th className="border border-slate-400 px-2.5 py-2 w-20 font-semibold">
+                                  Status
+                                </th>
+                              </>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.items.map((exam, idx) => {
+                            const displayQ =
+                              exam.questionCount > 0
+                                ? exam.questionCount
+                                : exam.questions.length;
+                            return (
+                              <tr
+                                key={exam.id}
+                                className="break-inside-avoid bg-white"
+                              >
+                                <td className="border border-slate-400 px-2.5 py-2 text-center font-mono">
+                                  {idx + 1}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2 font-mono font-semibold whitespace-nowrap">
+                                  {getTimeSlotLabel(exam)}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2">
+                                  <span className="font-semibold text-slate-950">
+                                    {exam.subject}
+                                  </span>
+                                  {exam.title &&
+                                    exam.title.toLowerCase() !==
+                                      exam.subject.toLowerCase() && (
+                                      <span className="block text-[11px] text-slate-600">
+                                        {exam.title}
+                                      </span>
+                                    )}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2">
+                                  {exam.className}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2 text-right whitespace-nowrap">
+                                  {exam.durationMinutes} mnt
+                                </td>
+                                {printShowDetails && (
+                                  <>
+                                    <td className="border border-slate-400 px-2.5 py-2 text-right">
+                                      {displayQ}
+                                    </td>
+                                    <td className="border border-slate-400 px-2.5 py-2">
+                                      {exam.status === 'active'
+                                        ? 'Aktif'
+                                        : exam.status === 'draft'
+                                          ? 'Draf'
+                                          : 'Ditutup'}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {printableClassGroups.map((group) => (
+                    <div key={group.className} className="space-y-2">
+                      <p className="font-display text-xs sm:text-sm font-bold text-slate-900 border-b border-slate-300 pb-1">
+                        {group.className === 'Semua Kelas'
+                          ? 'Semua Kelas'
+                          : `Kelas ${group.className}`}
+                      </p>
+                      <table className="w-full border-collapse text-xs tabular-nums">
+                        <thead>
+                          <tr className="bg-slate-100 text-left text-slate-800">
+                            <th className="border border-slate-400 px-2.5 py-2 w-10 text-center font-semibold">
+                              No
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-36 font-semibold">
+                              Hari / Tanggal
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-28 font-semibold">
+                              Waktu
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 font-semibold">
+                              Mata Pelajaran / Paket Ujian
+                            </th>
+                            <th className="border border-slate-400 px-2.5 py-2 w-20 text-right font-semibold">
+                              Durasi
+                            </th>
+                            {printShowDetails && (
+                              <>
+                                <th className="border border-slate-400 px-2.5 py-2 w-16 text-right font-semibold">
+                                  Soal
+                                </th>
+                                <th className="border border-slate-400 px-2.5 py-2 w-20 font-semibold">
+                                  Status
+                                </th>
+                              </>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.items.map((exam, idx) => {
+                            const primaryKey = getExamPrimaryDateKey(exam);
+                            const displayQ =
+                              exam.questionCount > 0
+                                ? exam.questionCount
+                                : exam.questions.length;
+                            return (
+                              <tr
+                                key={`${group.className}-${exam.id}`}
+                                className="break-inside-avoid bg-white"
+                              >
+                                <td className="border border-slate-400 px-2.5 py-2 text-center font-mono">
+                                  {idx + 1}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2 whitespace-nowrap">
+                                  {primaryKey
+                                    ? formatShortDayLabel(primaryKey)
+                                    : '-'}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2 font-mono font-semibold whitespace-nowrap">
+                                  {getTimeSlotLabel(exam)}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2">
+                                  <span className="font-semibold text-slate-950">
+                                    {exam.subject}
+                                  </span>
+                                  {exam.title &&
+                                    exam.title.toLowerCase() !==
+                                      exam.subject.toLowerCase() && (
+                                      <span className="block text-[11px] text-slate-600">
+                                        {exam.title}
+                                      </span>
+                                    )}
+                                </td>
+                                <td className="border border-slate-400 px-2.5 py-2 text-right whitespace-nowrap">
+                                  {exam.durationMinutes} mnt
+                                </td>
+                                {printShowDetails && (
+                                  <>
+                                    <td className="border border-slate-400 px-2.5 py-2 text-right">
+                                      {displayQ}
+                                    </td>
+                                    <td className="border border-slate-400 px-2.5 py-2">
+                                      {exam.status === 'active'
+                                        ? 'Aktif'
+                                        : exam.status === 'draft'
+                                          ? 'Draf'
+                                          : 'Ditutup'}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Bagian Tanda Tangan QR (pengganti TTD basah, mengarah ke /jadwal) */}
+              {printShowSignature && (
+                <div className="pt-5 flex flex-col sm:flex-row print:flex-row sm:items-end print:items-end justify-between gap-4 break-inside-avoid">
+                  <p className="text-[11px] text-slate-500 leading-relaxed tabular-nums">
+                    <span className="font-semibold text-slate-700">
+                      {settings.appName || 'Portal Ujian'}
+                    </span>
+                    {settings.schoolName && (
+                      <>
+                        {' · '}
+                        <span>{settings.schoolName}</span>
+                      </>
+                    )}
+                    {' · '}
+                    <span>Dicetak {printTimestampText}</span>
+                    <span className="block text-slate-500">
+                      Jadwal online:{' '}
+                      <span className="font-mono text-slate-700">
+                        {publicScheduleUrl}
+                      </span>
+                    </span>
+                  </p>
+
+                  <div className="sm:ml-auto print:ml-auto w-full max-w-[260px] text-xs text-slate-900">
+                    <p>
+                      {settings.signerCity
+                        ? `${settings.signerCity}, ${printTodayText}`
+                        : printTodayText}
+                    </p>
+                    <p className="font-semibold">
+                      {settings.signerTitle || 'Kepala Sekolah'}
+                    </p>
+
+                    <div className="my-2.5">
+                      {qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt="QR Code Pengesahan & Jadwal Ujian Online"
+                          className="h-20 w-20 rounded border border-slate-300 bg-white p-0.5"
+                        />
+                      ) : (
+                        <div className="h-20 w-20 rounded border border-slate-300 bg-white flex items-center justify-center text-[10px] text-slate-400">
+                          QR
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="font-bold text-slate-950 underline decoration-slate-400 underline-offset-4">
+                      {settings.signerName || '( ........................................ )'}
+                    </p>
+                    {settings.signerNip && (
+                      <p className="mt-1 font-mono text-[11px] text-slate-700">
+                        {settings.signerNip}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

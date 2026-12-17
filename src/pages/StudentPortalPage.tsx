@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Calendar,
@@ -625,6 +625,17 @@ export default function StudentPortalPage() {
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </form>
+
+          <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600">
+            <span>Ingin melihat jadwal ujian terlebih dahulu?</span>
+            <Link
+              to="/jadwal"
+              className="inline-flex items-center gap-1 font-semibold text-app-accent hover:underline whitespace-nowrap shrink-0"
+            >
+              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Lihat Jadwal</span>
+            </Link>
+          </div>
         </div>
       </main>
     );

@@ -5,6 +5,7 @@ import type {
   AppSettings,
   Exam,
   OptionKey,
+  PublicScheduleItem,
   Question,
   StudentAttempt,
   StudentParticipant,
@@ -197,6 +198,39 @@ export function createApiApp(options?: {
     }
   });
 
+  app.get('/api/public/schedule', async (_req, res) => {
+    try {
+      const allExams = await repo.listExams();
+      const publicExams: PublicScheduleItem[] = allExams
+        .filter((exam) => exam.status === 'active')
+        .map((exam) => ({
+          id: exam.id,
+          title: exam.title,
+          subject: exam.subject,
+          className: exam.className,
+          durationMinutes: exam.durationMinutes,
+          questionCount:
+            exam.questionCount > 0 ? exam.questionCount : exam.questions.length,
+          scheduledStart: exam.scheduledStart ?? null,
+          scheduledEnd: exam.scheduledEnd ?? null,
+        }))
+        .sort((a, b) => {
+          const aStart = a.scheduledStart
+            ? Date.parse(a.scheduledStart)
+            : Number.POSITIVE_INFINITY;
+          const bStart = b.scheduledStart
+            ? Date.parse(b.scheduledStart)
+            : Number.POSITIVE_INFINITY;
+          if (aStart !== bStart) return aStart - bStart;
+          return a.title.localeCompare(b.title, 'id');
+        });
+      res.json({ exams: publicExams });
+    } catch (err) {
+      console.error('Public schedule error:', err);
+      res.status(500).json({ error: 'Gagal memuat jadwal ujian publik.' });
+    }
+  });
+
   app.put('/api/settings', async (req, res) => {
     if (!(await isAdminRequest(req, repo))) {
       res.status(401).json({ error: 'Akses ditolak.' });
@@ -223,6 +257,26 @@ export function createApiApp(options?: {
             : current.blockTabSwitch,
         tabSwitchLimit: nextLimit,
         loginSubtitle: body.loginSubtitle?.trim() ?? current.loginSubtitle,
+        scheduleDocumentTitle:
+          body.scheduleDocumentTitle !== undefined
+            ? body.scheduleDocumentTitle.trim() || 'JADWAL PELAKSANAAN UJIAN'
+            : current.scheduleDocumentTitle,
+        signerCity:
+          body.signerCity !== undefined
+            ? body.signerCity.trim()
+            : current.signerCity,
+        signerTitle:
+          body.signerTitle !== undefined
+            ? body.signerTitle.trim()
+            : current.signerTitle,
+        signerName:
+          body.signerName !== undefined
+            ? body.signerName.trim()
+            : current.signerName,
+        signerNip:
+          body.signerNip !== undefined
+            ? body.signerNip.trim()
+            : current.signerNip,
       };
 
       const rawPasscode =

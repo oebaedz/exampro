@@ -3,8 +3,10 @@ import { useOutletContext } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileSignature,
   KeyRound,
   ShieldCheck,
   Trash2,
@@ -66,6 +68,13 @@ export default function AdminSettingsPage() {
     settings.tabSwitchLimit || 1,
   );
   const [loginSubtitle, setLoginSubtitle] = useState(settings.loginSubtitle);
+  const [scheduleDocumentTitle, setScheduleDocumentTitle] = useState(
+    settings.scheduleDocumentTitle,
+  );
+  const [signerCity, setSignerCity] = useState(settings.signerCity);
+  const [signerTitle, setSignerTitle] = useState(settings.signerTitle);
+  const [signerName, setSignerName] = useState(settings.signerName);
+  const [signerNip, setSignerNip] = useState(settings.signerNip);
 
   const [newAdminPasscode, setNewAdminPasscode] = useState('');
   const [confirmAdminPasscode, setConfirmAdminPasscode] = useState('');
@@ -86,6 +95,13 @@ export default function AdminSettingsPage() {
     setBlockTabSwitch(settings.blockTabSwitch);
     setTabSwitchLimit(settings.tabSwitchLimit || 1);
     setLoginSubtitle(settings.loginSubtitle);
+    setScheduleDocumentTitle(
+      settings.scheduleDocumentTitle || 'JADWAL PELAKSANAAN UJIAN',
+    );
+    setSignerCity(settings.signerCity || '');
+    setSignerTitle(settings.signerTitle || 'Kepala Sekolah');
+    setSignerName(settings.signerName || '');
+    setSignerNip(settings.signerNip || '');
   }, [settings, settingsLoaded]);
 
   if (!settingsLoaded) {
@@ -163,6 +179,12 @@ export default function AdminSettingsPage() {
         blockTabSwitch,
         tabSwitchLimit: Math.max(1, Math.min(10, Number(tabSwitchLimit) || 1)),
         loginSubtitle: loginSubtitle.trim(),
+        scheduleDocumentTitle:
+          scheduleDocumentTitle.trim() || 'JADWAL PELAKSANAAN UJIAN',
+        signerCity: signerCity.trim(),
+        signerTitle: signerTitle.trim(),
+        signerName: signerName.trim(),
+        signerNip: signerNip.trim(),
         ...(trimmedCode ? { newAdminPasscode: trimmedCode } : {}),
       });
       setSettingsState(res.settings);
@@ -437,6 +459,120 @@ export default function AdminSettingsPage() {
                 : 'Nonaktif — Pindah tab hanya dicatat sebagai angka peringatan'}
             </span>
           </p>
+        </section>
+
+        {/* Cetak Jadwal & Penandatangan */}
+        <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <FileSignature className="h-4 w-4 text-slate-800" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Cetak Jadwal &amp; Penandatangan Dokumen
+              </h2>
+            </div>
+            <a
+              href="/jadwal"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-app-accent hover:underline"
+            >
+              <span>Buka Halaman Jadwal Publik</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Data di bawah ini otomatis ditampilkan pada bagian tanda tangan saat
+            mencetak jadwal ujian, beserta QR Code yang mengarah langsung ke
+            halaman jadwal publik (<span className="font-mono">/jadwal</span>).
+          </p>
+
+          <div>
+            <label
+              htmlFor="scheduleDocumentTitle"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              Judul Default Dokumen Jadwal
+            </label>
+            <input
+              id="scheduleDocumentTitle"
+              type="text"
+              value={scheduleDocumentTitle}
+              onChange={(e) => setScheduleDocumentTitle(e.target.value)}
+              placeholder="Contoh: JADWAL PENILAIAN AKHIR SEMESTER"
+              className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="signerCity"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Kota / Tempat Penetapan
+              </label>
+              <input
+                id="signerCity"
+                type="text"
+                value={signerCity}
+                onChange={(e) => setSignerCity(e.target.value)}
+                placeholder="Contoh: Bandung"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="signerTitle"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Jabatan Penandatangan
+              </label>
+              <input
+                id="signerTitle"
+                type="text"
+                value={signerTitle}
+                onChange={(e) => setSignerTitle(e.target.value)}
+                placeholder="Contoh: Kepala Sekolah / Ketua Panitia"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="signerName"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Nama Lengkap &amp; Gelar Penandatangan
+              </label>
+              <input
+                id="signerName"
+                type="text"
+                value={signerName}
+                onChange={(e) => setSignerName(e.target.value)}
+                placeholder="Contoh: Drs. Ahmad Fauzi, M.Pd."
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="signerNip"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                NIP / NIY / Keterangan (Opsional)
+              </label>
+              <input
+                id="signerNip"
+                type="text"
+                value={signerNip}
+                onChange={(e) => setSignerNip(e.target.value)}
+                placeholder="Contoh: NIP. 19720512 199903 1 004"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 font-mono text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+          </div>
         </section>
 
         {/* Kode Akses Admin */}

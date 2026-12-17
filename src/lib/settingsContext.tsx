@@ -18,6 +18,11 @@ const INITIAL_SETTINGS: AppSettings = {
   blockTabSwitch: true,
   tabSwitchLimit: 1,
   loginSubtitle: '',
+  scheduleDocumentTitle: 'JADWAL PELAKSANAAN UJIAN',
+  signerCity: '',
+  signerTitle: 'Kepala Sekolah',
+  signerName: '',
+  signerNip: '',
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -29,6 +34,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tabSwitchLimit: 1,
   loginSubtitle:
     'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
+  scheduleDocumentTitle: 'JADWAL PELAKSANAAN UJIAN',
+  signerCity: '',
+  signerTitle: 'Kepala Sekolah',
+  signerName: '',
+  signerNip: '',
 };
 
 export function getRelativeLuminance(hex: string): number {
