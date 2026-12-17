@@ -378,6 +378,8 @@ interface ExaSettingRow {
   accent_color: string;
   block_tab_switch: boolean;
   tab_switch_limit?: number | null;
+  show_score_to_student?: boolean | null;
+  show_review_to_student?: boolean | null;
   login_subtitle: string;
   schedule_document_title?: string | null;
   signer_city?: string | null;
@@ -386,7 +388,7 @@ interface ExaSettingRow {
   signer_nip?: string | null;
 }
 
-function isMissingSignerColumnError(err: unknown): boolean {
+function isMissingExtendedSettingColumnError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: string }).code || '';
   const msg = (err as { message?: string }).message || '';
@@ -397,20 +399,26 @@ function isMissingSignerColumnError(err: unknown): boolean {
     msg.includes('signer_city') ||
     msg.includes('signer_title') ||
     msg.includes('signer_name') ||
-    msg.includes('signer_nip')
+    msg.includes('signer_nip') ||
+    msg.includes('show_score_to_student') ||
+    msg.includes('show_review_to_student')
   );
 }
 
-function parseSignerMetaFallback(raw?: string | null): {
+function parseExtendedMetaFallback(raw?: string | null): {
   signerTitle: string;
   signerName: string;
   signerNip: string;
+  showScoreToStudent: boolean;
+  showReviewToStudent: boolean;
 } {
   if (!raw) {
     return {
       signerTitle: DEFAULT_SETTINGS.signerTitle,
       signerName: DEFAULT_SETTINGS.signerName,
       signerNip: DEFAULT_SETTINGS.signerNip,
+      showScoreToStudent: DEFAULT_SETTINGS.showScoreToStudent,
+      showReviewToStudent: DEFAULT_SETTINGS.showReviewToStudent,
     };
   }
   try {
@@ -418,17 +426,29 @@ function parseSignerMetaFallback(raw?: string | null): {
       signerTitle?: string;
       signerName?: string;
       signerNip?: string;
+      showScoreToStudent?: boolean;
+      showReviewToStudent?: boolean;
     };
     return {
       signerTitle: parsed.signerTitle ?? DEFAULT_SETTINGS.signerTitle,
       signerName: parsed.signerName ?? '',
       signerNip: parsed.signerNip ?? '',
+      showScoreToStudent:
+        typeof parsed.showScoreToStudent === 'boolean'
+          ? parsed.showScoreToStudent
+          : DEFAULT_SETTINGS.showScoreToStudent,
+      showReviewToStudent:
+        typeof parsed.showReviewToStudent === 'boolean'
+          ? parsed.showReviewToStudent
+          : DEFAULT_SETTINGS.showReviewToStudent,
     };
   } catch {
     return {
       signerTitle: DEFAULT_SETTINGS.signerTitle,
       signerName: '',
       signerNip: '',
+      showScoreToStudent: DEFAULT_SETTINGS.showScoreToStudent,
+      showReviewToStudent: DEFAULT_SETTINGS.showReviewToStudent,
     };
   }
 }
@@ -505,6 +525,16 @@ function mapSettingRow(row: ExaSettingRow): AppSettings {
     accentColor: row.accent_color || DEFAULT_SETTINGS.accentColor,
     blockTabSwitch: Boolean(row.block_tab_switch),
     tabSwitchLimit: Math.max(1, Number(row.tab_switch_limit) || 1),
+    showScoreToStudent:
+      row.show_score_to_student !== null &&
+      row.show_score_to_student !== undefined
+        ? Boolean(row.show_score_to_student)
+        : DEFAULT_SETTINGS.showScoreToStudent,
+    showReviewToStudent:
+      row.show_review_to_student !== null &&
+      row.show_review_to_student !== undefined
+        ? Boolean(row.show_review_to_student)
+        : DEFAULT_SETTINGS.showReviewToStudent,
     loginSubtitle: row.login_subtitle ?? DEFAULT_SETTINGS.loginSubtitle,
     scheduleDocumentTitle:
       row.schedule_document_title ?? DEFAULT_SETTINGS.scheduleDocumentTitle,
@@ -822,12 +852,12 @@ export class SupabaseRepository implements ExamRepository {
     const { data, error } = await this.supabase
       .from('exa_setting')
       .select(
-        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, show_score_to_student, show_review_to_student, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
       )
       .eq('id', 'default')
       .maybeSingle();
 
-    if (error && isMissingSignerColumnError(error)) {
+    if (error && isMissingExtendedSettingColumnError(error)) {
       const [{ data: baseRow, error: baseErr }, { data: printRow }] =
         await Promise.all([
           this.supabase
@@ -848,7 +878,7 @@ export class SupabaseRepository implements ExamRepository {
       if (!baseRow) return { ...DEFAULT_SETTINGS };
       const base = mapSettingRow(baseRow as ExaSettingRow);
       if (printRow) {
-        const meta = parseSignerMetaFallback(
+        const meta = parseExtendedMetaFallback(
           (printRow as { login_subtitle?: string | null }).login_subtitle,
         );
         return {
@@ -861,6 +891,8 @@ export class SupabaseRepository implements ExamRepository {
           signerTitle: meta.signerTitle,
           signerName: meta.signerName,
           signerNip: meta.signerNip,
+          showScoreToStudent: meta.showScoreToStudent,
+          showReviewToStudent: meta.showReviewToStudent,
         };
       }
       return base;
@@ -883,6 +915,8 @@ export class SupabaseRepository implements ExamRepository {
         accent_color: next.accentColor,
         block_tab_switch: next.blockTabSwitch,
         tab_switch_limit: next.tabSwitchLimit,
+        show_score_to_student: next.showScoreToStudent,
+        show_review_to_student: next.showReviewToStudent,
         login_subtitle: next.loginSubtitle,
         schedule_document_title: next.scheduleDocumentTitle,
         signer_city: next.signerCity,
@@ -892,11 +926,11 @@ export class SupabaseRepository implements ExamRepository {
         updated_at: new Date().toISOString(),
       })
       .select(
-        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
+        'id, app_name, school_name, logo_data_url, accent_color, block_tab_switch, tab_switch_limit, show_score_to_student, show_review_to_student, login_subtitle, schedule_document_title, signer_city, signer_title, signer_name, signer_nip',
       )
       .single();
 
-    if (error && isMissingSignerColumnError(error)) {
+    if (error && isMissingExtendedSettingColumnError(error)) {
       const [{ data: baseData, error: baseErr }, { error: printErr }] =
         await Promise.all([
           this.supabase
@@ -930,6 +964,8 @@ export class SupabaseRepository implements ExamRepository {
               signerTitle: next.signerTitle,
               signerName: next.signerName,
               signerNip: next.signerNip,
+              showScoreToStudent: next.showScoreToStudent,
+              showReviewToStudent: next.showReviewToStudent,
             }),
             updated_at: new Date().toISOString(),
           }),
@@ -944,6 +980,8 @@ export class SupabaseRepository implements ExamRepository {
         signerTitle: next.signerTitle,
         signerName: next.signerName,
         signerNip: next.signerNip,
+        showScoreToStudent: next.showScoreToStudent,
+        showReviewToStudent: next.showReviewToStudent,
       };
     }
 

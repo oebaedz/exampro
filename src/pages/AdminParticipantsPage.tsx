@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import type { AdminOutletContext } from '../components/AdminLayout';
 import ConfirmDialog from '../components/ConfirmDialog';
+import PaginationBar from '../components/PaginationBar';
 import { api } from '../lib/api';
+import { compareClassNames } from '../lib/examUtils';
 import {
   downloadParticipantsTemplateExcel,
   parseParticipantsFromExcel,
@@ -31,6 +33,8 @@ export default function AdminParticipantsPage() {
   const [classFilter, setClassFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // Form Add / Edit
   const [showForm, setShowForm] = useState(false);
@@ -53,7 +57,9 @@ export default function AdminParticipantsPage() {
     for (const p of participants) {
       counts.set(p.className, (counts.get(p.className) || 0) + 1);
     }
-    return Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b));
+    return Array.from(counts.entries()).sort(([a], [b]) =>
+      compareClassNames(a, b),
+    );
   }, [participants]);
 
   const filtered = useMemo(() => {
@@ -70,6 +76,14 @@ export default function AdminParticipantsPage() {
       return true;
     });
   }, [participants, classFilter, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startOffset = (safePage - 1) * pageSize;
+  const paginatedParticipants = useMemo(
+    () => filtered.slice(startOffset, startOffset + pageSize),
+    [filtered, startOffset, pageSize],
+  );
 
   function openNewForm() {
     setEditingId(null);
@@ -296,34 +310,31 @@ export default function AdminParticipantsPage() {
           </form>
         )}
 
-        {/* Class Filter Tabs & Search */}
+        {/* Class Filter Select & Search */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto max-w-full">
-            <button
-              type="button"
-              onClick={() => setClassFilter('all')}
-              className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                classFilter === 'all'
-                  ? 'bg-white text-slate-900'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Filter kelas peserta"
+              value={classFilter}
+              onChange={(e) => {
+                setClassFilter(e.target.value);
+                setPage(1);
+              }}
+              className="min-h-[42px] sm:min-h-[40px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none"
             >
-              Semua Kelas ({participants.length})
-            </button>
-            {classList.map(([cls, count]) => (
-              <button
-                key={cls}
-                type="button"
-                onClick={() => setClassFilter(cls)}
-                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  classFilter === cls
-                    ? 'bg-white text-slate-900'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Kelas {cls} ({count})
-              </button>
-            ))}
+              <option value="all">
+                Semua Kelas ({participants.length} siswa)
+              </option>
+              {classList.map(([cls, count]) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls} ({count} siswa)
+                </option>
+              ))}
+            </select>
+
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              {classList.length} rombel
+            </span>
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -348,7 +359,10 @@ export default function AdminParticipantsPage() {
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Cari nomor, nama, kelas..."
                 className="min-h-[42px] sm:min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
               />
@@ -383,10 +397,10 @@ export default function AdminParticipantsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {filtered.map((p, idx) => (
+                    {paginatedParticipants.map((p, idx) => (
                       <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums">
-                          {idx + 1}
+                          {startOffset + idx + 1}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 tabular-nums">
                           {p.participantNumber}
@@ -429,13 +443,13 @@ export default function AdminParticipantsPage() {
               </div>
 
               <div className="md:hidden divide-y divide-slate-200">
-                {filtered.map((p, idx) => (
+                {paginatedParticipants.map((p, idx) => (
                   <div key={p.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-semibold text-sm text-slate-900 truncate">
                           <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
-                            {idx + 1}.
+                            {startOffset + idx + 1}.
                           </span>
                           {p.fullName}
                         </p>
@@ -472,6 +486,18 @@ export default function AdminParticipantsPage() {
                   </div>
                 ))}
               </div>
+
+              <PaginationBar
+                totalItems={filtered.length}
+                page={safePage}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                }}
+                itemLabel="peserta"
+              />
             </>
           )}
         </div>

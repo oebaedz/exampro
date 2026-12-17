@@ -11,6 +11,8 @@ create table if not exists public.exa_setting (
   accent_color text not null default '#1d4ed8',
   block_tab_switch boolean not null default true,
   tab_switch_limit integer not null default 1,
+  show_score_to_student boolean not null default true,
+  show_review_to_student boolean not null default false,
   login_subtitle text not null default 'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
   admin_passcode text not null default 'ADMIN2026',
   schedule_document_title text not null default 'JADWAL PELAKSANAAN UJIAN',
@@ -24,6 +26,10 @@ create table if not exists public.exa_setting (
 -- Pastikan kolom terbaru ada jika tabel sudah dibuat sebelumnya
 alter table public.exa_setting
   add column if not exists tab_switch_limit integer not null default 1;
+alter table public.exa_setting
+  add column if not exists show_score_to_student boolean not null default true;
+alter table public.exa_setting
+  add column if not exists show_review_to_student boolean not null default false;
 alter table public.exa_setting
   add column if not exists admin_passcode text not null default 'ADMIN2026';
 alter table public.exa_setting

@@ -9,9 +9,11 @@ import {
   LayoutGrid,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   Trash2,
   Unlock,
+  UserX,
   Users,
   Wifi,
   WifiOff,
@@ -19,13 +21,27 @@ import {
 } from 'lucide-react';
 import type { AdminOutletContext } from '../components/AdminLayout';
 import ConfirmDialog from '../components/ConfirmDialog';
+import PaginationBar from '../components/PaginationBar';
 import { api } from '../lib/api';
+import { compareClassNames, examMatchesClass } from '../lib/examUtils';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
 import { useToast } from '../lib/toastContext';
-import type { OptionKey, Question, StudentAttempt } from '../types/exam';
+import type {
+  Exam,
+  OptionKey,
+  Question,
+  StudentAttempt,
+  StudentParticipant,
+} from '../types/exam';
 
 type MonitorViewMode = 'students' | 'questions';
-type StatusFilter = 'all' | 'in_progress' | 'blocked' | 'completed';
+type StatusFilter = 'all' | 'in_progress' | 'blocked' | 'completed' | 'not_started';
+
+interface NotStartedEntry {
+  key: string;
+  participant: StudentParticipant;
+  exam: Exam;
+}
 
 interface QuestionLiveRow {
   question: Question;
@@ -47,7 +63,8 @@ interface QuestionLiveRow {
 }
 
 export default function AdminMonitorPage() {
-  const { attempts, exams, refreshAll } = useOutletContext<AdminOutletContext>();
+  const { attempts, exams, participants, refreshAll } =
+    useOutletContext<AdminOutletContext>();
   const toast = useToast();
   const [searchParams] = useSearchParams();
   const initialExamParam = searchParams.get('examId') || 'all';
@@ -64,9 +81,14 @@ export default function AdminMonitorPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [resetTarget, setResetTarget] = useState<StudentAttempt | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [forceSubmitTarget, setForceSubmitTarget] =
+    useState<StudentAttempt | null>(null);
+  const [forceSubmitting, setForceSubmitting] = useState(false);
 
   // Live per-student question inspector modal (tracks ID so updates stream live)
   const [inspectorAttemptId, setInspectorAttemptId] = useState<string | null>(null);
@@ -112,6 +134,89 @@ export default function AdminMonitorPage() {
       return true;
     });
   }, [attempts, selectedExamId, statusFilter, searchQuery]);
+
+  const notStartedEntries = useMemo<NotStartedEntry[]>(() => {
+    const targetExams =
+      selectedExamId !== 'all'
+        ? exams.filter((e) => e.id === selectedExamId)
+        : exams.filter((e) => e.status === 'active');
+
+    if (targetExams.length === 0 || participants.length === 0) return [];
+
+    const attemptSet = new Set(
+      attempts.map(
+        (a) => `${a.examId}::${a.participantNumber.trim().toLowerCase()}`,
+      ),
+    );
+    const q = searchQuery.trim().toLowerCase();
+    const list: NotStartedEntry[] = [];
+
+    for (const exam of targetExams) {
+      for (const participant of participants) {
+        if (!examMatchesClass(exam.className, participant.className)) continue;
+        const key = `${exam.id}::${participant.participantNumber.trim().toLowerCase()}`;
+        if (attemptSet.has(key)) continue;
+        if (q) {
+          const match =
+            participant.fullName.toLowerCase().includes(q) ||
+            participant.participantNumber.toLowerCase().includes(q) ||
+            participant.className.toLowerCase().includes(q) ||
+            exam.subject.toLowerCase().includes(q) ||
+            exam.title.toLowerCase().includes(q);
+          if (!match) continue;
+        }
+        list.push({ key, participant, exam });
+      }
+    }
+
+    return list.sort((a, b) => {
+      const clsCmp = compareClassNames(
+        a.participant.className,
+        b.participant.className,
+      );
+      if (clsCmp !== 0) return clsCmp;
+      return a.participant.fullName.localeCompare(b.participant.fullName, 'id');
+    });
+  }, [exams, participants, attempts, selectedExamId, searchQuery]);
+
+  const notStartedTotalForBadge = useMemo(() => {
+    const targetExams =
+      selectedExamId !== 'all'
+        ? exams.filter((e) => e.id === selectedExamId)
+        : exams.filter((e) => e.status === 'active');
+    if (targetExams.length === 0 || participants.length === 0) return 0;
+    const attemptSet = new Set(
+      attempts.map(
+        (a) => `${a.examId}::${a.participantNumber.trim().toLowerCase()}`,
+      ),
+    );
+    let count = 0;
+    for (const exam of targetExams) {
+      for (const participant of participants) {
+        if (!examMatchesClass(exam.className, participant.className)) continue;
+        const key = `${exam.id}::${participant.participantNumber.trim().toLowerCase()}`;
+        if (!attemptSet.has(key)) count += 1;
+      }
+    }
+    return count;
+  }, [exams, participants, attempts, selectedExamId]);
+
+  const activeStudentRowsCount =
+    statusFilter === 'not_started'
+      ? notStartedEntries.length
+      : filteredAttempts.length;
+  const totalPages = Math.max(1, Math.ceil(activeStudentRowsCount / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startOffset = (safePage - 1) * pageSize;
+
+  const paginatedAttempts = useMemo(
+    () => filteredAttempts.slice(startOffset, startOffset + pageSize),
+    [filteredAttempts, startOffset, pageSize],
+  );
+  const paginatedNotStarted = useMemo(
+    () => notStartedEntries.slice(startOffset, startOffset + pageSize),
+    [notStartedEntries, startOffset, pageSize],
+  );
 
   const metrics = useMemo(() => {
     const scopeExamId =
@@ -318,6 +423,31 @@ export default function AdminMonitorPage() {
     }
   }
 
+  async function confirmForceSubmitAttempt() {
+    if (!forceSubmitTarget) return;
+    setForceSubmitting(true);
+    const targetName = forceSubmitTarget.studentName;
+    try {
+      const res = await api.forceSubmitAttempt(forceSubmitTarget.id);
+      setForceSubmitTarget(null);
+      await refreshAll();
+      toast.success(
+        `Ujian "${targetName}" dikumpulkan paksa (Nilai ${
+          res.attempt.score !== null ? res.attempt.score.toFixed(1) : '0.0'
+        }).`,
+      );
+    } catch (err: unknown) {
+      setForceSubmitTarget(null);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengumpulkan paksa ujian siswa.',
+      );
+    } finally {
+      setForceSubmitting(false);
+    }
+  }
+
   function openStudentInspector(attempt: StudentAttempt) {
     setInspectorAttemptId(attempt.id);
     setInspectorQuestionIdx(null);
@@ -390,7 +520,10 @@ export default function AdminMonitorPage() {
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/80 p-1">
             <button
               type="button"
-              onClick={() => setViewMode('students')}
+              onClick={() => {
+                setViewMode('students');
+                setPage(1);
+              }}
               className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 viewMode === 'students'
                   ? 'bg-white text-slate-900'
@@ -404,6 +537,9 @@ export default function AdminMonitorPage() {
               type="button"
               onClick={() => {
                 setViewMode('questions');
+                if (statusFilter === 'not_started') {
+                  setStatusFilter('all');
+                }
                 if (selectedExamId === 'all' && effectiveQuestionExam) {
                   setSelectedExamId(effectiveQuestionExam.id);
                 }
@@ -471,11 +607,22 @@ export default function AdminMonitorPage() {
               { id: 'in_progress', label: 'Mengerjakan' },
               { id: 'blocked', label: `Terblokir (${metrics.blockedCount})` },
               { id: 'completed', label: 'Selesai' },
+              ...(viewMode === 'students'
+                ? [
+                    {
+                      id: 'not_started',
+                      label: `Belum Mulai (${notStartedTotalForBadge})`,
+                    },
+                  ]
+                : []),
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setStatusFilter(tab.id as StatusFilter)}
+                onClick={() => {
+                  setStatusFilter(tab.id as StatusFilter);
+                  setPage(1);
+                }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   statusFilter === tab.id
                     ? 'bg-white text-slate-900'
@@ -494,7 +641,10 @@ export default function AdminMonitorPage() {
                 ? effectiveQuestionExam.id
                 : selectedExamId
             }
-            onChange={(e) => setSelectedExamId(e.target.value)}
+            onChange={(e) => {
+              setSelectedExamId(e.target.value);
+              setPage(1);
+            }}
             className="min-h-[42px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
           >
             {viewMode === 'students' && (
@@ -516,7 +666,10 @@ export default function AdminMonitorPage() {
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
             placeholder={
               viewMode === 'students'
                 ? 'Cari nama, nomor peserta, kelas...'
@@ -529,6 +682,105 @@ export default function AdminMonitorPage() {
 
       {/* VIEW 1: PER SISWA */}
       {viewMode === 'students' ? (
+        statusFilter === 'not_started' ? (
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            {selectedExamId === 'all' && (
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600 flex items-center gap-2">
+                <UserX className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                <span>
+                  Menampilkan peserta terdaftar yang belum memulai pada paket ujian berstatus{' '}
+                  <strong className="text-slate-800">Aktif</strong>. Pilih paket tertentu di dropdown untuk memeriksa paket lainnya.
+                </span>
+              </div>
+            )}
+
+            {notStartedEntries.length === 0 ? (
+              <div className="p-10 sm:p-12 text-center">
+                <p className="font-display text-base font-semibold text-slate-900">
+                  Semua peserta yang sesuai sudah memulai ujian
+                </p>
+                <p className="mt-1 text-sm text-slate-600">
+                  Tidak ada peserta terdaftar yang belum masuk pada paket ujian dan kata kunci pencarian ini.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="py-3 px-4">No</th>
+                        <th className="py-3 px-4">Peserta</th>
+                        <th className="py-3 px-4">Kelas</th>
+                        <th className="py-3 px-4">Paket Ujian</th>
+                        <th className="py-3 px-4">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {paginatedNotStarted.map(({ key, participant, exam }, idx) => (
+                        <tr key={key} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums">
+                            {startOffset + idx + 1}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-slate-900">
+                              {participant.fullName}
+                            </div>
+                            <div className="font-mono text-xs text-slate-500 tabular-nums">
+                              {participant.participantNumber}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs font-medium text-slate-700 whitespace-nowrap">
+                            {participant.className}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 max-w-[260px] truncate">
+                            {exam.subject} — {exam.title}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-medium text-slate-500 whitespace-nowrap">
+                            Belum Mulai
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="md:hidden divide-y divide-slate-200">
+                  {paginatedNotStarted.map(({ key, participant, exam }) => (
+                    <div key={key} className="p-4 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-semibold text-sm text-slate-900 truncate">
+                          {participant.fullName}
+                        </p>
+                        <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                          Belum Mulai
+                        </span>
+                      </div>
+                      <p className="font-mono text-xs text-slate-500 tabular-nums">
+                        {participant.participantNumber} · Kelas {participant.className}
+                      </p>
+                      <p className="text-xs text-slate-600 truncate">
+                        {exam.subject} — {exam.title}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <PaginationBar
+                  totalItems={notStartedEntries.length}
+                  page={safePage}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setPage(1);
+                  }}
+                  itemLabel="peserta belum mulai"
+                />
+              </>
+            )}
+          </div>
+        ) : (
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           {filteredAttempts.length === 0 ? (
             <div className="p-10 sm:p-12 text-center">
@@ -558,7 +810,7 @@ export default function AdminMonitorPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {filteredAttempts.map((a) => {
+                    {paginatedAttempts.map((a) => {
                       const answeredCount = Object.keys(a.answers || {}).length;
                       const pct =
                         a.totalQuestions > 0
@@ -667,6 +919,17 @@ export default function AdminMonitorPage() {
                                   <span>Buka Blokir</span>
                                 </button>
                               )}
+                              {a.status === 'in_progress' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setForceSubmitTarget(a)}
+                                  title="Kumpulkan paksa jawaban siswa saat ini"
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Kumpulkan</span>
+                                </button>
+                              )}
                               {a.status !== 'in_progress' && (
                                 <Link
                                   to={`/admin/rekap/${a.id}`}
@@ -700,7 +963,7 @@ export default function AdminMonitorPage() {
 
               {/* Mobile Student Cards */}
               <div className="md:hidden divide-y divide-slate-200">
-                {filteredAttempts.map((a) => {
+                {paginatedAttempts.map((a) => {
                   const answeredCount = Object.keys(a.answers || {}).length;
                   const pct =
                     a.totalQuestions > 0
@@ -799,7 +1062,16 @@ export default function AdminMonitorPage() {
                             <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Buka Blokir</span>
                           </button>
-                        ) : a.status !== 'in_progress' ? (
+                        ) : a.status === 'in_progress' ? (
+                          <button
+                            type="button"
+                            onClick={() => setForceSubmitTarget(a)}
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Kumpulkan Paksa</span>
+                          </button>
+                        ) : (
                           <Link
                             to={`/admin/rekap/${a.id}`}
                             state={{ from: '/admin', fromLabel: 'Pantau Real-Time' }}
@@ -807,35 +1079,48 @@ export default function AdminMonitorPage() {
                           >
                             Detail Hasil
                           </Link>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setResetTarget(a)}
-                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Reset Sesi</span>
-                          </button>
                         )}
                       </div>
 
-                      {(a.isBlocked || a.status !== 'in_progress') && (
+                      {a.status === 'in_progress' && a.isBlocked && (
                         <button
                           type="button"
-                          onClick={() => setResetTarget(a)}
-                          className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:text-red-700"
+                          onClick={() => setForceSubmitTarget(a)}
+                          className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
                         >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Reset Sesi</span>
+                          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Kumpulkan Paksa</span>
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setResetTarget(a)}
+                        className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Reset Sesi</span>
+                      </button>
                     </div>
                   );
                 })}
               </div>
+
+              <PaginationBar
+                totalItems={filteredAttempts.length}
+                page={safePage}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                }}
+                itemLabel="sesi siswa"
+              />
             </>
           )}
         </div>
+        )
       ) : (
         /* VIEW 2: REAL-TIME PER SOAL */
         <div className="space-y-4">
@@ -1475,6 +1760,21 @@ export default function AdminMonitorPage() {
         busy={resetting}
         onCancel={() => setResetTarget(null)}
         onConfirm={() => void confirmResetAttempt()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(forceSubmitTarget)}
+        title="Kumpulkan Paksa Ujian Siswa?"
+        description={
+          forceSubmitTarget
+            ? `Jawaban tersimpan milik ${forceSubmitTarget.studentName} (${forceSubmitTarget.participantNumber}) akan langsung dinilai dan sesi ujian pada perangkat siswa akan otomatis diakhiri.`
+            : ''
+        }
+        confirmLabel="Ya, Kumpulkan Paksa"
+        tone="warning"
+        busy={forceSubmitting}
+        onCancel={() => setForceSubmitTarget(null)}
+        onConfirm={() => void confirmForceSubmitAttempt()}
       />
     </div>
   );

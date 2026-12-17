@@ -3,6 +3,7 @@ import { useOutletContext } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardCheck,
   ExternalLink,
   Eye,
   EyeOff,
@@ -67,6 +68,12 @@ export default function AdminSettingsPage() {
   const [tabSwitchLimit, setTabSwitchLimit] = useState(
     settings.tabSwitchLimit || 1,
   );
+  const [showScoreToStudent, setShowScoreToStudent] = useState(
+    settings.showScoreToStudent,
+  );
+  const [showReviewToStudent, setShowReviewToStudent] = useState(
+    settings.showReviewToStudent,
+  );
   const [loginSubtitle, setLoginSubtitle] = useState(settings.loginSubtitle);
   const [scheduleDocumentTitle, setScheduleDocumentTitle] = useState(
     settings.scheduleDocumentTitle,
@@ -94,6 +101,8 @@ export default function AdminSettingsPage() {
     setAccentColor(settings.accentColor);
     setBlockTabSwitch(settings.blockTabSwitch);
     setTabSwitchLimit(settings.tabSwitchLimit || 1);
+    setShowScoreToStudent(settings.showScoreToStudent);
+    setShowReviewToStudent(settings.showReviewToStudent);
     setLoginSubtitle(settings.loginSubtitle);
     setScheduleDocumentTitle(
       settings.scheduleDocumentTitle || 'JADWAL PELAKSANAAN UJIAN',
@@ -178,6 +187,8 @@ export default function AdminSettingsPage() {
         accentColor,
         blockTabSwitch,
         tabSwitchLimit: Math.max(1, Math.min(10, Number(tabSwitchLimit) || 1)),
+        showScoreToStudent,
+        showReviewToStudent,
         loginSubtitle: loginSubtitle.trim(),
         scheduleDocumentTitle:
           scheduleDocumentTitle.trim() || 'JADWAL PELAKSANAAN UJIAN',
@@ -459,6 +470,79 @@ export default function AdminSettingsPage() {
                 : 'Nonaktif — Pindah tab hanya dicatat sebagai angka peringatan'}
             </span>
           </p>
+        </section>
+
+        {/* Tampilan Hasil Ujian Siswa */}
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+            <ClipboardCheck
+              className="h-4 w-4 shrink-0 text-slate-800"
+              aria-hidden="true"
+            />
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Tampilan Hasil Ujian untuk Siswa
+            </h2>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-900">
+                Tampilkan Nilai Akhir &amp; Status KKM
+              </p>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Jika dimatikan, siswa hanya melihat konfirmasi bahwa ujian telah
+                dikumpulkan tanpa mengetahui skornya (nilai tetap tercatat di menu
+                Rekap Nilai Admin).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showScoreToStudent}
+              aria-label="Tampilkan nilai akhir ke siswa"
+              onClick={() => setShowScoreToStudent((prev) => !prev)}
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors self-start ${
+                showScoreToStudent ? 'bg-app-accent' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                  showScoreToStudent ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-t border-slate-100 pt-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-900">
+                Tampilkan Pembahasan &amp; Kunci Jawaban
+              </p>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Jika dimatikan (disarankan saat ujian berlangsung serentak/berbeda
+                sesi), rincian soal, jawaban siswa, dan kunci jawaban tidak
+                dikirimkan ke halaman hasil siswa.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showReviewToStudent}
+              aria-label="Tampilkan pembahasan dan kunci jawaban ke siswa"
+              onClick={() => setShowReviewToStudent((prev) => !prev)}
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors self-start ${
+                showReviewToStudent ? 'bg-app-accent' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                  showReviewToStudent ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
         </section>
 
         {/* Cetak Jadwal & Penandatangan */}

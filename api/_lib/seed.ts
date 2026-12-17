@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accentColor: '#1d4ed8',
   blockTabSwitch: true,
   tabSwitchLimit: 1,
+  showScoreToStudent: true,
+  showReviewToStudent: false,
   loginSubtitle:
     'Masukkan nomor peserta dan password yang tertera pada kartu ujian Anda.',
   scheduleDocumentTitle: 'JADWAL PELAKSANAAN UJIAN',

@@ -8,7 +8,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AdminOutletContext } from '../components/AdminLayout';
+import PaginationBar from '../components/PaginationBar';
 import { api } from '../lib/api';
+import { compareClassNames } from '../lib/examUtils';
 import { exportAttemptsToExcel } from '../lib/excelExport';
 import { useToast } from '../lib/toastContext';
 
@@ -20,6 +22,8 @@ export default function AdminRecapPage() {
   const [passFilter, setPassFilter] = useState<'all' | 'passed' | 'remedial'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [regrading, setRegrading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const completedAttempts = useMemo(() => {
     return attempts.filter((a) => a.status !== 'in_progress');
@@ -30,7 +34,7 @@ export default function AdminRecapPage() {
     for (const a of completedAttempts) {
       if (a.className) set.add(a.className);
     }
-    return Array.from(set).sort();
+    return Array.from(set).sort(compareClassNames);
   }, [completedAttempts]);
 
   const filtered = useMemo(() => {
@@ -50,6 +54,14 @@ export default function AdminRecapPage() {
       return true;
     });
   }, [completedAttempts, selectedExamId, classFilter, passFilter, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startOffset = (safePage - 1) * pageSize;
+  const paginatedRecap = useMemo(
+    () => filtered.slice(startOffset, startOffset + pageSize),
+    [filtered, startOffset, pageSize],
+  );
 
   const summary = useMemo(() => {
     if (filtered.length === 0) {
@@ -162,9 +174,10 @@ export default function AdminRecapPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() =>
-                  setPassFilter(tab.id as 'all' | 'passed' | 'remedial')
-                }
+                onClick={() => {
+                  setPassFilter(tab.id as 'all' | 'passed' | 'remedial');
+                  setPage(1);
+                }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   passFilter === tab.id
                     ? 'bg-white text-slate-900'
@@ -180,7 +193,10 @@ export default function AdminRecapPage() {
             <select
               aria-label="Filter ujian"
               value={selectedExamId}
-              onChange={(e) => setSelectedExamId(e.target.value)}
+              onChange={(e) => {
+                setSelectedExamId(e.target.value);
+                setPage(1);
+              }}
               className="min-h-[42px] sm:min-h-[40px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
             >
               <option value="all">Semua Paket Ujian</option>
@@ -194,7 +210,10 @@ export default function AdminRecapPage() {
             <select
               aria-label="Filter kelas"
               value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
+              onChange={(e) => {
+                setClassFilter(e.target.value);
+                setPage(1);
+              }}
               className="min-h-[42px] sm:min-h-[40px] w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
             >
               <option value="all">Semua Kelas</option>
@@ -215,7 +234,10 @@ export default function AdminRecapPage() {
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
             placeholder="Cari nama, nomor peserta, kelas..."
             className="min-h-[42px] sm:min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
           />
@@ -251,10 +273,10 @@ export default function AdminRecapPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filtered.map((a, idx) => (
+                  {paginatedRecap.map((a, idx) => (
                     <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3 px-4 font-mono text-xs text-slate-500 tabular-nums">
-                        {idx + 1}
+                        {startOffset + idx + 1}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{a.studentName}</div>
@@ -306,13 +328,13 @@ export default function AdminRecapPage() {
             </div>
 
             <div className="md:hidden divide-y divide-slate-200">
-              {filtered.map((a, idx) => (
+              {paginatedRecap.map((a, idx) => (
                 <div key={a.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="font-semibold text-sm text-slate-900 truncate">
                         <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
-                          {idx + 1}.
+                          {startOffset + idx + 1}.
                         </span>
                         {a.studentName}
                       </p>
@@ -361,6 +383,18 @@ export default function AdminRecapPage() {
                 </div>
               ))}
             </div>
+
+            <PaginationBar
+              totalItems={filtered.length}
+              page={safePage}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              itemLabel="hasil ujian"
+            />
           </>
         )}
       </div>

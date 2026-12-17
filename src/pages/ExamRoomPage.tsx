@@ -96,6 +96,19 @@ export default function ExamRoomPage() {
   const autoSubmittedRef = useRef(false);
   const lastSwitchReportRef = useRef<number>(0);
   const mountedAtRef = useRef<number>(Date.now());
+  const tabSwitchCountRef = useRef<number>(
+    navState?.attempt?.tabSwitchCount || 0,
+  );
+  const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const serverCount = attempt?.tabSwitchCount ?? 0;
+    tabSwitchCountRef.current = Math.max(
+      tabSwitchCountRef.current,
+      serverCount,
+      tabWarning ?? 0,
+    );
+  }, [attempt?.tabSwitchCount, tabWarning]);
 
   // Restore session on page refresh
   useEffect(() => {
@@ -219,6 +232,17 @@ export default function ExamRoomPage() {
           'Blokir Dibuka',
         );
       },
+      onForceSubmitted: (submittedAttempt) => {
+        setAttempt(submittedAttempt);
+        setShowConfirmModal(false);
+        toast.info(
+          'Ujian Anda telah dikumpulkan oleh pengawas.',
+          'Ujian Selesai',
+        );
+        navigate(`/ujian/${examId}/hasil/${submittedAttempt.id}`, {
+          replace: true,
+        });
+      },
       onReset: () => {
         sessionStorage.removeItem(`scolaujian_attempt_${examId}`);
         toast.warning(
@@ -248,18 +272,29 @@ export default function ExamRoomPage() {
   }, [attempt?.id, examId, navigate, setSettingsState, toast]);
 
   // Tab & App Switch Detection (respects settings.blockTabSwitch & settings.tabSwitchLimit)
+  const activeAttemptId = attempt?.id;
+  const activeAttemptStatus = attempt?.status;
   useEffect(() => {
-    if (!attempt || attempt.status !== 'in_progress') return;
+    if (!activeAttemptId || activeAttemptStatus !== 'in_progress') return;
 
     const threshold = Math.max(1, settings.tabSwitchLimit || 1);
 
+    const clearBlurTimer = () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    };
+
     const reportTabOrAppSwitch = () => {
+      clearBlurTimer();
       if (Date.now() - mountedAtRef.current < 1200) return;
       const now = Date.now();
-      if (now - lastSwitchReportRef.current < 900) return;
+      if (now - lastSwitchReportRef.current < 1100) return;
       lastSwitchReportRef.current = now;
 
-      const nextCount = (tabWarning ?? attempt.tabSwitchCount) + 1;
+      const nextCount = tabSwitchCountRef.current + 1;
+      tabSwitchCountRef.current = nextCount;
       setTabWarning(nextCount);
       setAttempt((prev) =>
         prev ? { ...prev, tabSwitchCount: nextCount } : prev,
@@ -279,7 +314,7 @@ export default function ExamRoomPage() {
       const sentViaSocket = realtimeRef.current?.sendTabSwitch();
       if (!sentViaSocket) {
         void api
-          .reportTabSwitch(attempt.id)
+          .reportTabSwitch(activeAttemptId)
           .then((res) => {
             setAttempt(res.attempt);
             setIsBlocked(Boolean(res.attempt.isBlocked));
@@ -291,20 +326,46 @@ export default function ExamRoomPage() {
     const onVisibilityChange = () => {
       if (document.hidden) {
         reportTabOrAppSwitch();
+      } else {
+        clearBlurTimer();
       }
     };
 
     const onWindowBlur = () => {
-      reportTabOrAppSwitch();
+      if (Date.now() - mountedAtRef.current < 1200) return;
+      clearBlurTimer();
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+      const graceMs = isCoarsePointer ? 1500 : 1100;
+      blurTimerRef.current = window.setTimeout(() => {
+        blurTimerRef.current = null;
+        if (!document.hasFocus() && !document.hidden) {
+          reportTabOrAppSwitch();
+        }
+      }, graceMs);
+    };
+
+    const onWindowFocus = () => {
+      clearBlurTimer();
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     return () => {
+      clearBlurTimer();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
     };
-  }, [attempt, settings.blockTabSwitch, settings.tabSwitchLimit, tabWarning, toast]);
+  }, [
+    activeAttemptId,
+    activeAttemptStatus,
+    settings.blockTabSwitch,
+    settings.tabSwitchLimit,
+    toast,
+  ]);
 
   async function handleManualCheckStatus() {
     if (!attempt || !examId) return;
@@ -342,7 +403,7 @@ export default function ExamRoomPage() {
       nextDoubtful: string[],
       nextIndex: number,
     ) => {
-      if (!attempt || isBlocked) return;
+      if (!attempt || !examId || isBlocked) return;
       const sentViaSocket = realtimeRef.current?.sendProgress({
         answers: nextAnswers,
         doubtfulIds: nextDoubtful,
@@ -355,10 +416,21 @@ export default function ExamRoomPage() {
             doubtfulIds: nextDoubtful,
             currentQuestionIndex: nextIndex,
           })
-          .catch(() => {});
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : '';
+            if (
+              msg.includes('sudah dikumpulkan') ||
+              msg.includes('dikumpulkan otomatis')
+            ) {
+              toast.info(msg);
+              navigate(`/ujian/${examId}/hasil/${attempt.id}`, {
+                replace: true,
+              });
+            }
+          });
       }
     },
-    [attempt, isBlocked],
+    [attempt, examId, isBlocked, navigate, toast],
   );
 
   const questions = exam?.questions || [];

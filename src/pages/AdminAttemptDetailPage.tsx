@@ -22,7 +22,7 @@ export default function AdminAttemptDetailPage() {
     if (!attemptId) return;
     let active = true;
     api
-      .getAttemptDetail(attemptId)
+      .getAttemptDetail(attemptId, true)
       .then((res) => {
         if (active) setDetail(res);
       })

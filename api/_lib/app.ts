@@ -256,6 +256,14 @@ export function createApiApp(options?: {
             ? Boolean(body.blockTabSwitch)
             : current.blockTabSwitch,
         tabSwitchLimit: nextLimit,
+        showScoreToStudent:
+          body.showScoreToStudent !== undefined
+            ? Boolean(body.showScoreToStudent)
+            : current.showScoreToStudent,
+        showReviewToStudent:
+          body.showReviewToStudent !== undefined
+            ? Boolean(body.showReviewToStudent)
+            : current.showReviewToStudent,
         loginSubtitle: body.loginSubtitle?.trim() ?? current.loginSubtitle,
         scheduleDocumentTitle:
           body.scheduleDocumentTitle !== undefined
@@ -374,7 +382,8 @@ export function createApiApp(options?: {
                 participant.participantNumber.toLowerCase(),
           );
           return {
-            ...stripCorrectAnswers(e),
+            ...e,
+            questions: [],
             effectiveQuestionCount: effectiveCount,
             existingAttemptStatus: existingAttempt?.status ?? null,
             existingAttemptId: existingAttempt?.id ?? null,
@@ -998,6 +1007,7 @@ export function createApiApp(options?: {
           .json({ error: 'Sesi ujian terblokir sementara.', attempt });
         return;
       }
+
       const { answers, doubtfulIds, currentQuestionIndex } = req.body as {
         answers?: Record<string, OptionKey>;
         doubtfulIds?: string[];
@@ -1012,6 +1022,21 @@ export function createApiApp(options?: {
       if (typeof currentQuestionIndex === 'number') {
         attempt.currentQuestionIndex = currentQuestionIndex;
       }
+
+      const exam = await repo.getExamById(attempt.examId);
+      const endMs = exam?.scheduledEnd ? Date.parse(exam.scheduledEnd) : NaN;
+      if (exam && !Number.isNaN(endMs) && Date.now() > endMs + 2 * 60 * 1000) {
+        gradeAttempt(attempt, exam, true);
+        const savedExpired = await repo.saveAttempt(attempt);
+        await notifier.notifyAttemptUpdated(savedExpired, 'attempt:submitted');
+        res.status(409).json({
+          error:
+            'Batas jadwal ujian telah berakhir. Jawaban Anda telah dikumpulkan otomatis.',
+          attempt: savedExpired,
+        });
+        return;
+      }
+
       attempt.isConnected = true;
       attempt.lastActiveAt = new Date().toISOString();
 
@@ -1080,6 +1105,36 @@ export function createApiApp(options?: {
     } catch (err) {
       console.error('Unblock attempt error:', err);
       res.status(500).json({ error: 'Gagal membuka blokir sesi siswa.' });
+    }
+  });
+
+  app.post('/api/attempts/:attemptId/force-submit', async (req, res) => {
+    if (!(await isAdminRequest(req, repo))) {
+      res.status(401).json({ error: 'Akses ditolak.' });
+      return;
+    }
+    try {
+      const attempt = await repo.getAttemptById(req.params.attemptId);
+      if (!attempt) {
+        res.status(404).json({ error: 'Sesi siswa tidak ditemukan.' });
+        return;
+      }
+      const exam = await repo.getExamById(attempt.examId);
+      if (!exam) {
+        res.status(404).json({ error: 'Paket ujian tidak ditemukan.' });
+        return;
+      }
+      if (attempt.status === 'in_progress') {
+        gradeAttempt(attempt, exam, false);
+        const saved = await repo.saveAttempt(attempt);
+        await notifier.notifyAttemptForceSubmitted(saved);
+        res.json({ attempt: saved });
+        return;
+      }
+      res.json({ attempt });
+    } catch (err) {
+      console.error('Force submit attempt error:', err);
+      res.status(500).json({ error: 'Gagal mengumpulkan paksa ujian siswa.' });
     }
   });
 
@@ -1158,49 +1213,73 @@ export function createApiApp(options?: {
           ? attempt.questionOrder
           : exam.questions.map((q) => q.id);
 
-      const canRevealKey =
-        attempt.status !== 'in_progress' || (await isAdminRequest(req, repo));
-      if (!canRevealKey) {
+      const isAdmin = await isAdminRequest(req, repo);
+      const examSummary = {
+        id: exam.id,
+        title: exam.title,
+        subject: exam.subject,
+        className: exam.className,
+        passingScore: exam.passingScore,
+        maxScore: exam.maxScore,
+        durationMinutes: exam.durationMinutes,
+      };
+
+      if (!isAdmin && attempt.status === 'in_progress') {
         res.json({
           attempt,
-          exam: stripCorrectAnswers(exam, orderedIds),
+          exam: examSummary,
+          visibility: { showScore: false, showReview: false },
           breakdown: [],
         });
         return;
       }
 
-      const qMap = new Map(exam.questions.map((q) => [q.id, q]));
-      const breakdown = orderedIds
-        .map((id, index) => {
-          const q = qMap.get(id);
-          if (!q) return null;
-          const selectedOption = attempt.answers[q.id] ?? null;
-          const correctOption = q.correctOption ?? 'A';
-          return {
-            questionId: q.id,
-            number: index + 1,
-            prompt: q.prompt,
-            promptHtml: q.promptHtml,
-            options: q.options,
-            selectedOption,
-            correctOption,
-            isCorrect: selectedOption === correctOption,
-            weight: q.weight,
+      let showScore = true;
+      let showReview = true;
+      if (!isAdmin) {
+        const settings = await repo.getSettings();
+        showScore = settings.showScoreToStudent;
+        showReview = settings.showReviewToStudent;
+      }
+
+      const sanitizedAttempt: StudentAttempt = showScore
+        ? attempt
+        : {
+            ...attempt,
+            score: null,
+            earnedWeight: null,
+            totalWeight: null,
+            correctCount: null,
+            passed: null,
           };
-        })
-        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+      const qMap = new Map(exam.questions.map((q) => [q.id, q]));
+      const breakdown = showReview
+        ? orderedIds
+            .map((id, index) => {
+              const q = qMap.get(id);
+              if (!q) return null;
+              const selectedOption = attempt.answers[q.id] ?? null;
+              const correctOption = q.correctOption ?? 'A';
+              return {
+                questionId: q.id,
+                number: index + 1,
+                prompt: q.prompt,
+                promptHtml: q.promptHtml,
+                options: q.options,
+                selectedOption,
+                correctOption,
+                isCorrect: selectedOption === correctOption,
+                weight: q.weight,
+              };
+            })
+            .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        : [];
 
       res.json({
-        attempt,
-        exam: {
-          id: exam.id,
-          title: exam.title,
-          subject: exam.subject,
-          className: exam.className,
-          passingScore: exam.passingScore,
-          maxScore: exam.maxScore,
-          durationMinutes: exam.durationMinutes,
-        },
+        attempt: sanitizedAttempt,
+        exam: examSummary,
+        visibility: { showScore, showReview },
         breakdown,
       });
     } catch (err) {

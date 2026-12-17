@@ -169,6 +169,7 @@ export interface StudentRealtimeHandle {
 export interface StudentRealtimeCallbacks {
   onBlocked: (attempt: StudentAttempt) => void;
   onUnblocked: (attempt: StudentAttempt) => void;
+  onForceSubmitted?: (attempt: StudentAttempt) => void;
   onReset: () => void;
   onSettingsUpdated: (settings: AppSettings) => void;
 }
@@ -191,6 +192,10 @@ export function connectStudentRealtime(
       .on('broadcast', { event: 'attempt:unblocked' }, ({ payload }) => {
         const attempt = (payload as { attempt?: StudentAttempt })?.attempt;
         if (attempt) callbacks.onUnblocked(attempt);
+      })
+      .on('broadcast', { event: 'attempt:submitted' }, ({ payload }) => {
+        const attempt = (payload as { attempt?: StudentAttempt })?.attempt;
+        if (attempt) callbacks.onForceSubmitted?.(attempt);
       })
       .on('broadcast', { event: 'attempt:reset' }, () => {
         callbacks.onReset();
@@ -245,6 +250,7 @@ export function connectStudentRealtime(
         const msg = JSON.parse(ev.data as string) as
           | { type: 'attempt:blocked'; attempt: StudentAttempt }
           | { type: 'attempt:unblocked'; attempt: StudentAttempt }
+          | { type: 'attempt:submitted'; attempt: StudentAttempt }
           | { type: 'attempt:reset'; attemptId: string }
           | { type: 'settings:updated'; settings: AppSettings };
 
@@ -252,6 +258,8 @@ export function connectStudentRealtime(
           callbacks.onBlocked(msg.attempt);
         } else if (msg.type === 'attempt:unblocked') {
           callbacks.onUnblocked(msg.attempt);
+        } else if (msg.type === 'attempt:submitted') {
+          callbacks.onForceSubmitted?.(msg.attempt);
         } else if (msg.type === 'attempt:reset') {
           callbacks.onReset();
         } else if (msg.type === 'settings:updated') {

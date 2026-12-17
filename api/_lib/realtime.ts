@@ -80,6 +80,24 @@ export class RealtimeNotifier {
     });
   }
 
+  async notifyAttemptForceSubmitted(attempt: StudentAttempt): Promise<void> {
+    this.localWs?.broadcastToAdmins({ type: 'attempt:submitted', attempt });
+    this.localWs?.sendToStudent(attempt.id, {
+      type: 'attempt:submitted',
+      attempt,
+    });
+    await Promise.all([
+      this.emitSupabaseBroadcast('exa-admin-monitor', 'attempt:submitted', {
+        attempt,
+      }),
+      this.emitSupabaseBroadcast(
+        `exa-attempt-${attempt.id}`,
+        'attempt:submitted',
+        { attempt },
+      ),
+    ]);
+  }
+
   async notifyAttemptBlocked(attempt: StudentAttempt): Promise<void> {
     this.localWs?.sendToStudent(attempt.id, {
       type: 'attempt:blocked',

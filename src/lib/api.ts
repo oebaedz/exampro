@@ -260,6 +260,14 @@ export const api = {
     );
   },
 
+  forceSubmitAttempt(attemptId: string) {
+    return requestJson<{ attempt: StudentAttempt }>(
+      `/api/attempts/${attemptId}/force-submit`,
+      { method: 'POST' },
+      true,
+    );
+  },
+
   submitAttempt(
     attemptId: string,
     payload: {
@@ -289,8 +297,12 @@ export const api = {
     );
   },
 
-  getAttemptDetail(attemptId: string) {
-    return requestJson<AttemptResultDetail>(`/api/attempts/${attemptId}`);
+  getAttemptDetail(attemptId: string, asAdmin = false) {
+    return requestJson<AttemptResultDetail>(
+      `/api/attempts/${attemptId}`,
+      {},
+      asAdmin,
+    );
   },
 
   deleteAttempt(attemptId: string) {

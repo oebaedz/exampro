@@ -51,6 +51,8 @@ export interface AppSettings {
   accentColor: string;
   blockTabSwitch: boolean;
   tabSwitchLimit: number;
+  showScoreToStudent: boolean;
+  showReviewToStudent: boolean;
   loginSubtitle: string;
   scheduleDocumentTitle: string;
   signerCity: string;
@@ -110,6 +112,10 @@ export interface AttemptResultDetail {
     passingScore: number;
     maxScore: number;
     durationMinutes: number;
+  };
+  visibility?: {
+    showScore: boolean;
+    showReview: boolean;
   };
   breakdown: Array<{
     questionId: string;
