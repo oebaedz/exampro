@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { StudentAttempt, StudentParticipant } from '../types/exam';
+import { formatAttemptDuration } from './examUtils';
 
 export function exportAttemptsToExcel(
   attempts: StudentAttempt[],
@@ -24,6 +25,9 @@ export function exportAttemptsToExcel(
     'Nilai Akhir': a.score !== null ? Number(a.score.toFixed(1)) : 0,
     'Status KKM': a.passed === null ? 'Proses' : a.passed ? 'Tuntas' : 'Remedial',
     'Pindah Tab': a.tabSwitchCount,
+    'Durasi Pengerjaan': a.submittedAt
+      ? formatAttemptDuration(a.startedAt, a.submittedAt)
+      : '-',
     'Waktu Selesai': a.submittedAt
       ? new Date(a.submittedAt).toLocaleString('id-ID')
       : '-',
@@ -81,6 +85,7 @@ export function exportAttemptsToExcel(
     { wch: 12 },
     { wch: 12 },
     { wch: 11 },
+    { wch: 18 },
     { wch: 22 },
   ];
   XLSX.utils.book_append_sheet(wb, detailSheet, 'Rekap Nilai');

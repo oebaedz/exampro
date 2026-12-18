@@ -10,7 +10,7 @@ import {
 import type { AdminOutletContext } from '../components/AdminLayout';
 import PaginationBar from '../components/PaginationBar';
 import { api } from '../lib/api';
-import { compareClassNames } from '../lib/examUtils';
+import { compareClassNames, formatAttemptDuration } from '../lib/examUtils';
 import { exportAttemptsToExcel } from '../lib/excelExport';
 import { useToast } from '../lib/toastContext';
 
@@ -267,6 +267,7 @@ export default function AdminRecapPage() {
                     <th className="py-3 px-4">Paket Ujian</th>
                     <th className="py-3 px-4 text-right">Benar</th>
                     <th className="py-3 px-4 text-right">Bobot</th>
+                    <th className="py-3 px-4 text-right">Durasi</th>
                     <th className="py-3 px-4 text-right">Nilai Akhir</th>
                     <th className="py-3 px-4">Kelulusan</th>
                     <th className="py-3 px-4 text-right">Rincian</th>
@@ -295,6 +296,9 @@ export default function AdminRecapPage() {
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
                         {a.earnedWeight ?? 0} / {a.totalWeight ?? a.totalQuestions}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatAttemptDuration(a.startedAt, a.submittedAt)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-sm font-bold text-slate-900 tabular-nums whitespace-nowrap">
                         {a.score !== null ? a.score.toFixed(1) : '0.0'}
@@ -369,7 +373,8 @@ export default function AdminRecapPage() {
 
                     <span className="font-mono text-slate-600 tabular-nums">
                       Benar {a.correctCount ?? 0}/{a.totalQuestions} · Bobot{' '}
-                      {a.earnedWeight ?? 0}/{a.totalWeight ?? a.totalQuestions}
+                      {a.earnedWeight ?? 0}/{a.totalWeight ?? a.totalQuestions} ·{' '}
+                      {formatAttemptDuration(a.startedAt, a.submittedAt)}
                     </span>
                   </div>
 

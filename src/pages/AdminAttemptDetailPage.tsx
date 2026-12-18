@@ -1,9 +1,38 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, XCircle } from 'lucide-react';
+import { ArrowLeft, Camera, CheckCircle2, X, XCircle } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatAttemptDuration } from '../lib/examUtils';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
-import type { AttemptResultDetail } from '../types/exam';
+import type {
+  AttemptResultDetail,
+  AttemptSnapshot,
+  SnapshotTrigger,
+} from '../types/exam';
+
+function getPhotoTriggerLabel(trigger: SnapshotTrigger): {
+  label: string;
+  alert: boolean;
+} {
+  switch (trigger) {
+    case 'start':
+      return { label: 'Awal Ujian', alert: false };
+    case 'interval':
+      return { label: 'Berkala', alert: false };
+    case 'submit':
+      return { label: 'Selesai Ujian', alert: false };
+    case 'tab_switch':
+      return { label: 'Pindah Tab', alert: true };
+    case 'split_screen':
+      return { label: 'Layar Belah', alert: true };
+    case 'camera_dark':
+      return { label: 'Kamera Gelap', alert: true };
+    case 'camera_lost':
+      return { label: 'Kamera Mati', alert: true };
+    default:
+      return { label: 'Snapshot', alert: false };
+  }
+}
 
 export default function AdminAttemptDetailPage() {
   const { attemptId } = useParams<{ attemptId: string }>();
@@ -15,16 +44,23 @@ export default function AdminAttemptDetailPage() {
   const backLabel = originState?.fromLabel || 'Rekap Nilai';
 
   const [detail, setDetail] = useState<AttemptResultDetail | null>(null);
+  const [snapshots, setSnapshots] = useState<AttemptSnapshot[]>([]);
+  const [previewPhoto, setPreviewPhoto] = useState<AttemptSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!attemptId) return;
     let active = true;
-    api
-      .getAttemptDetail(attemptId, true)
-      .then((res) => {
-        if (active) setDetail(res);
+    Promise.all([
+      api.getAttemptDetail(attemptId, true),
+      api.getAttemptSnapshots(attemptId).catch(() => ({ snapshots: [] })),
+    ])
+      .then(([res, snapRes]) => {
+        if (active) {
+          setDetail(res);
+          setSnapshots(snapRes.snapshots);
+        }
       })
       .catch((err: unknown) => {
         if (active) {
@@ -158,7 +194,7 @@ export default function AdminAttemptDetailPage() {
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-4 border-t border-slate-100 pt-4 text-xs">
+        <div className="mt-5 grid grid-cols-2 sm:grid-cols-5 gap-4 border-t border-slate-100 pt-4 text-xs">
           <div>
             <span className="block text-slate-500">Jawaban Benar</span>
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
@@ -178,6 +214,15 @@ export default function AdminAttemptDetailPage() {
             </span>
           </div>
           <div>
+            <span className="block text-slate-500">Durasi Pengerjaan</span>
+            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              {formatAttemptDuration(
+                detail.attempt.startedAt,
+                detail.attempt.submittedAt,
+              )}
+            </span>
+          </div>
+          <div>
             <span className="block text-slate-500">Waktu Selesai</span>
             <span className="font-mono text-slate-800 tabular-nums">
               {detail.attempt.submittedAt
@@ -187,6 +232,82 @@ export default function AdminAttemptDetailPage() {
           </div>
         </div>
       </section>
+
+      {/* Surveillance Snapshots (if recorded) */}
+      {snapshots.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Camera className="h-4 w-4 text-slate-500" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Dokumentasi Pengawasan Kamera ({snapshots.length})
+              </h2>
+            </div>
+            {detail.attempt.cameraWarning && (
+              <span className="text-xs font-semibold text-red-700">
+                Catatan Terakhir: {detail.attempt.cameraWarning}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
+            {snapshots.map((snap) => {
+              const meta = getPhotoTriggerLabel(snap.trigger);
+              const isAlert = meta.alert || snap.isDark;
+              return (
+                <div
+                  key={snap.id}
+                  className={`overflow-hidden rounded-xl border bg-white ${
+                    isAlert ? 'border-red-300 bg-red-50/40' : 'border-slate-200'
+                  }`}
+                >
+                  {snap.hasImage && snap.url ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPhoto(snap)}
+                      className="block w-full aspect-4/3 bg-slate-900 overflow-hidden"
+                    >
+                      <img
+                        src={snap.url}
+                        alt={`Foto ${meta.label}`}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  ) : (
+                    <div className="flex aspect-4/3 items-center justify-center bg-slate-100 text-slate-400">
+                      <span className="text-[11px] font-medium">
+                        Kamera Mati
+                      </span>
+                    </div>
+                  )}
+                  <div className="p-2 text-[11px] space-y-0.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`font-semibold truncate ${
+                          isAlert ? 'text-red-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {meta.label}
+                      </span>
+                      <span className="font-mono text-slate-500 tabular-nums shrink-0">
+                        #{snap.questionIndex + 1}
+                      </span>
+                    </div>
+                    <p className="font-mono text-slate-500 tabular-nums">
+                      {new Date(snap.capturedAt).toLocaleTimeString('id-ID', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Breakdown Soal & Jawaban */}
       <section className="space-y-3">
@@ -287,6 +408,45 @@ export default function AdminAttemptDetailPage() {
           );
         })}
       </section>
+
+      {previewPhoto && previewPhoto.url && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-lg w-full rounded-2xl border border-slate-700 bg-slate-900 p-4 space-y-3 text-white"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="font-semibold">
+                  {getPhotoTriggerLabel(previewPhoto.trigger).label} · Soal #
+                  {previewPhoto.questionIndex + 1}
+                </p>
+                <p className="font-mono text-slate-400">
+                  {new Date(previewPhoto.capturedAt).toLocaleString('id-ID')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPhoto(null)}
+                aria-label="Tutup pratinjau foto"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={previewPhoto.url}
+              alt="Pratinjau dokumentasi kamera"
+              className="w-full rounded-xl bg-black object-contain max-h-[70vh]"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

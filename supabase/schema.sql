@@ -65,6 +65,7 @@ create table if not exists public.exa_exams (
   passing_score integer not null default 75,
   status text not null check (status in ('draft', 'active', 'closed')) default 'active',
   shuffle_questions boolean not null default false,
+  camera_mode text not null check (camera_mode in ('off', 'optional', 'required')) default 'off',
   scheduled_start timestamptz,
   scheduled_end timestamptz,
   created_at timestamptz not null default now()
@@ -74,6 +75,8 @@ alter table public.exa_exams
   add column if not exists scheduled_start timestamptz;
 alter table public.exa_exams
   add column if not exists scheduled_end timestamptz;
+alter table public.exa_exams
+  add column if not exists camera_mode text not null check (camera_mode in ('off', 'optional', 'required')) default 'off';
 
 create table if not exists public.exa_questions (
   id text primary key,
@@ -113,15 +116,41 @@ create table if not exists public.exa_attempts (
   correct_count integer,
   total_questions integer not null default 0,
   passed boolean,
-  is_connected boolean not null default false
+  is_connected boolean not null default false,
+  snapshot_count integer not null default 0,
+  camera_warning text
 );
+
+alter table public.exa_attempts
+  add column if not exists snapshot_count integer not null default 0;
+alter table public.exa_attempts
+  add column if not exists camera_warning text;
 
 create index if not exists idx_exa_attempts_exam_id on public.exa_attempts(exam_id);
 create index if not exists idx_exa_attempts_participant_exam on public.exa_attempts(participant_number, exam_id);
 
+create table if not exists public.exa_snapshots (
+  id text primary key,
+  attempt_id text not null references public.exa_attempts(id) on delete cascade,
+  exam_id text not null references public.exa_exams(id) on delete cascade,
+  storage_path text,
+  trigger text not null,
+  captured_at timestamptz not null default now(),
+  question_index integer not null default 0,
+  is_dark boolean not null default false
+);
+
+create index if not exists idx_exa_snapshots_attempt on public.exa_snapshots(attempt_id, captured_at desc);
+create index if not exists idx_exa_snapshots_exam on public.exa_snapshots(exam_id);
+
 -- Bucket Storage opsional untuk gambar soal berukuran besar
 insert into storage.buckets (id, name, public)
 values ('exa-question-images', 'exa-question-images', true)
+on conflict (id) do nothing;
+
+-- Bucket Storage privat untuk snapshot kamera pengawas (khusus admin)
+insert into storage.buckets (id, name, public)
+values ('exa-proctor-snapshots', 'exa-proctor-snapshots', false)
 on conflict (id) do nothing;
 
 -- Aktifkan Supabase Realtime pada tabel exa_*
@@ -159,6 +188,7 @@ alter table public.exa_participants enable row level security;
 alter table public.exa_exams enable row level security;
 alter table public.exa_questions enable row level security;
 alter table public.exa_attempts enable row level security;
+alter table public.exa_snapshots enable row level security;
 
 drop policy if exists "Public read exa_setting" on public.exa_setting;
 
@@ -184,4 +214,8 @@ create policy "Service role full access exa_questions" on public.exa_questions
 
 drop policy if exists "Service role full access exa_attempts" on public.exa_attempts;
 create policy "Service role full access exa_attempts" on public.exa_attempts
+  for all using (auth.role() = 'service_role');
+
+drop policy if exists "Service role full access exa_snapshots" on public.exa_snapshots;
+create policy "Service role full access exa_snapshots" on public.exa_snapshots
   for all using (auth.role() = 'service_role');

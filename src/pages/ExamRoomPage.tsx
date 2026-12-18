@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -21,7 +22,12 @@ import {
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
 import { useAppSettings } from '../lib/settingsContext';
 import { useToast } from '../lib/toastContext';
-import type { Exam, OptionKey, StudentAttempt } from '../types/exam';
+import type {
+  Exam,
+  OptionKey,
+  SnapshotTrigger,
+  StudentAttempt,
+} from '../types/exam';
 
 function formatRemainingTime(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
@@ -91,6 +97,10 @@ export default function ExamRoomPage() {
     Boolean(navState?.attempt?.isBlocked),
   );
   const [checkingUnlock, setCheckingUnlock] = useState(false);
+  const [cameraRequiredBlocked, setCameraRequiredBlocked] = useState(false);
+  const [cameraGateError, setCameraGateError] = useState('');
+  const [cameraRequesting, setCameraRequesting] = useState(false);
+  const [cameraRetryNonce, setCameraRetryNonce] = useState(0);
 
   const realtimeRef = useRef<StudentRealtimeHandle | null>(null);
   const autoSubmittedRef = useRef(false);
@@ -100,6 +110,17 @@ export default function ExamRoomPage() {
     navState?.attempt?.tabSwitchCount || 0,
   );
   const blurTimerRef = useRef<number | null>(null);
+  const isAwayRef = useRef(false);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraPromptingRef = useRef(false);
+  const cameraDisposingRef = useRef(false);
+  const currentIdxRef = useRef(currentIdx);
+  currentIdxRef.current = currentIdx;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   useEffect(() => {
     const serverCount = attempt?.tabSwitchCount ?? 0;
@@ -167,11 +188,108 @@ export default function ExamRoomPage() {
     };
   }, [examId, exam, attempt, navigate]);
 
+  const captureAndUploadSnapshot = useCallback(
+    async (trigger: SnapshotTrigger): Promise<void> => {
+      if (!attempt?.id) return;
+      if (attempt.status !== 'in_progress' && trigger !== 'submit') return;
+
+      const video = videoRef.current;
+      const stream = cameraStreamRef.current;
+      if (!video || !stream || video.readyState < 2 || video.videoWidth === 0) {
+        if (trigger === 'camera_lost') {
+          await api
+            .uploadAttemptSnapshot(attempt.id, {
+              trigger: 'camera_lost',
+              questionIndex: currentIdxRef.current,
+              isDark: true,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      if (!canvasRef.current) {
+        canvasRef.current = document.createElement('canvas');
+      }
+      const canvas = canvasRef.current;
+      const targetWidth = 320;
+      const targetHeight = Math.max(
+        180,
+        Math.round((video.videoHeight / Math.max(1, video.videoWidth)) * targetWidth) ||
+          240,
+      );
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+
+      // Fast dark/covered camera pixel check (<1ms)
+      let isDark = false;
+      try {
+        const pixels = ctx.getImageData(0, 0, targetWidth, targetHeight).data;
+        let darkCount = 0;
+        let sampleCount = 0;
+        for (let i = 0; i < pixels.length; i += 16) {
+          const r = pixels[i];
+          const g = pixels[i + 1];
+          const b = pixels[i + 2];
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma < 18) darkCount += 1;
+          sampleCount += 1;
+        }
+        isDark = sampleCount > 0 && darkCount / sampleCount >= 0.94;
+      } catch {
+        isDark = false;
+      }
+
+      const effectiveTrigger: SnapshotTrigger =
+        trigger === 'interval' && isDark ? 'camera_dark' : trigger;
+      const imageDataUrl = canvas.toDataURL('image/jpeg', 0.62);
+
+      await api
+        .uploadAttemptSnapshot(attempt.id, {
+          imageDataUrl,
+          trigger: effectiveTrigger,
+          questionIndex: currentIdxRef.current,
+          isDark,
+        })
+        .catch(() => {});
+    },
+    [attempt?.id, attempt?.status],
+  );
+
+  const captureRef = useRef(captureAndUploadSnapshot);
+  captureRef.current = captureAndUploadSnapshot;
+
+  const stopCameraStream = useCallback(() => {
+    cameraDisposingRef.current = true;
+    const stream = cameraStreamRef.current;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.onended = null;
+        track.stop();
+      }
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
   const handleSubmitExam = useCallback(
     async (timedOut = false) => {
       if (!attempt || !examId || submitting) return;
       setSubmitting(true);
       try {
+        if (cameraStreamRef.current) {
+          await Promise.race([
+            captureRef.current('submit'),
+            new Promise((resolve) => window.setTimeout(resolve, 750)),
+          ]);
+        }
+        stopCameraStream();
         await api.submitAttempt(attempt.id, {
           answers,
           doubtfulIds,
@@ -186,7 +304,7 @@ export default function ExamRoomPage() {
         setSubmitting(false);
       }
     },
-    [attempt, examId, answers, doubtfulIds, navigate, submitting, toast],
+    [attempt, examId, answers, doubtfulIds, navigate, stopCameraStream, submitting, toast],
   );
 
   // Countdown timer (respects both durationMinutes and scheduledEnd window)
@@ -222,11 +340,17 @@ export default function ExamRoomPage() {
       onBlocked: (nextAttempt) => {
         setAttempt(nextAttempt);
         setIsBlocked(true);
+        isAwayRef.current = false;
+        tabSwitchCountRef.current = nextAttempt.tabSwitchCount;
         setTabWarning(nextAttempt.tabSwitchCount);
       },
       onUnblocked: (nextAttempt) => {
         setAttempt(nextAttempt);
         setIsBlocked(false);
+        setTabWarning(null);
+        isAwayRef.current = false;
+        lastSwitchReportRef.current = Date.now();
+        tabSwitchCountRef.current = nextAttempt.tabSwitchCount;
         toast.success(
           'Blokir sesi telah dibuka oleh pengawas. Silakan lanjutkan mengerjakan.',
           'Blokir Dibuka',
@@ -275,9 +399,23 @@ export default function ExamRoomPage() {
   const activeAttemptId = attempt?.id;
   const activeAttemptStatus = attempt?.status;
   useEffect(() => {
-    if (!activeAttemptId || activeAttemptStatus !== 'in_progress') return;
+    if (
+      !activeAttemptId ||
+      activeAttemptStatus !== 'in_progress' ||
+      isBlocked ||
+      cameraRequiredBlocked ||
+      submitting
+    ) {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      isAwayRef.current = false;
+      return;
+    }
 
-    const threshold = Math.max(1, settings.tabSwitchLimit || 1);
+    mountedAtRef.current = Date.now();
+    isAwayRef.current = false;
 
     const clearBlurTimer = () => {
       if (blurTimerRef.current !== null) {
@@ -288,11 +426,16 @@ export default function ExamRoomPage() {
 
     const reportTabOrAppSwitch = () => {
       clearBlurTimer();
+      if (cameraPromptingRef.current || isAwayRef.current) return;
       if (Date.now() - mountedAtRef.current < 1200) return;
       const now = Date.now();
       if (now - lastSwitchReportRef.current < 1100) return;
       lastSwitchReportRef.current = now;
+      isAwayRef.current = true;
 
+      void captureRef.current('tab_switch');
+
+      const threshold = Math.max(1, settings.tabSwitchLimit || 1);
       const nextCount = tabSwitchCountRef.current + 1;
       tabSwitchCountRef.current = nextCount;
       setTabWarning(nextCount);
@@ -302,25 +445,60 @@ export default function ExamRoomPage() {
 
       if (settings.blockTabSwitch && nextCount >= threshold) {
         setIsBlocked(true);
-      } else {
-        toast.warning(
-          settings.blockTabSwitch && threshold > 1
-            ? `Peringatan pindah tab (${nextCount}/${threshold}). Pada pelanggaran ke-${threshold}, layar akan terkunci.`
-            : `Perpindahan tab tercatat (${nextCount}x). Tetap berada di layar ujian.`,
-          'Peringatan Pindah Tab',
-        );
       }
 
-      const sentViaSocket = realtimeRef.current?.sendTabSwitch();
-      if (!sentViaSocket) {
-        void api
-          .reportTabSwitch(activeAttemptId)
-          .then((res) => {
-            setAttempt(res.attempt);
-            setIsBlocked(Boolean(res.attempt.isBlocked));
-          })
-          .catch(() => {});
-      }
+      void api
+        .reportTabSwitch(activeAttemptId)
+        .then((res) => {
+          const serverAttempt = res.attempt;
+          const serverLimit = Math.max(
+            1,
+            res.tabSwitchLimit ?? settings.tabSwitchLimit ?? 1,
+          );
+          const serverBlockEnabled =
+            res.blockTabSwitch ?? settings.blockTabSwitch;
+
+          tabSwitchCountRef.current = serverAttempt.tabSwitchCount;
+          setAttempt(serverAttempt);
+          setIsBlocked(Boolean(serverAttempt.isBlocked));
+
+          const currentSettings = settingsRef.current;
+          if (
+            (res.blockTabSwitch !== undefined &&
+              res.blockTabSwitch !== currentSettings.blockTabSwitch) ||
+            (res.tabSwitchLimit !== undefined &&
+              res.tabSwitchLimit !== currentSettings.tabSwitchLimit)
+          ) {
+            setSettingsState({
+              ...currentSettings,
+              blockTabSwitch: serverBlockEnabled,
+              tabSwitchLimit: serverLimit,
+            });
+          }
+
+          if (serverAttempt.isBlocked) {
+            setTabWarning(serverAttempt.tabSwitchCount);
+          } else {
+            const count = serverAttempt.tabSwitchCount;
+            setTabWarning(count > 0 ? count : null);
+            toast.warning(
+              serverBlockEnabled && serverLimit > 1 && count < serverLimit
+                ? `Peringatan pindah tab (${count}/${serverLimit}). Pada pelanggaran ke-${serverLimit}, layar akan terkunci.`
+                : `Perpindahan tab tercatat (${count}x). Tetap berada di layar ujian.`,
+              'Peringatan Pindah Tab',
+            );
+          }
+        })
+        .catch(() => {
+          if (!(settings.blockTabSwitch && nextCount >= threshold)) {
+            toast.warning(
+              settings.blockTabSwitch && threshold > 1 && nextCount < threshold
+                ? `Peringatan pindah tab (${nextCount}/${threshold}). Pada pelanggaran ke-${threshold}, layar akan terkunci.`
+                : `Perpindahan tab tercatat (${nextCount}x). Tetap berada di layar ujian.`,
+              'Peringatan Pindah Tab',
+            );
+          }
+        });
     };
 
     const onVisibilityChange = () => {
@@ -328,10 +506,12 @@ export default function ExamRoomPage() {
         reportTabOrAppSwitch();
       } else {
         clearBlurTimer();
+        isAwayRef.current = false;
       }
     };
 
     const onWindowBlur = () => {
+      if (cameraPromptingRef.current || isAwayRef.current) return;
       if (Date.now() - mountedAtRef.current < 1200) return;
       clearBlurTimer();
       const isCoarsePointer =
@@ -340,7 +520,12 @@ export default function ExamRoomPage() {
       const graceMs = isCoarsePointer ? 1500 : 1100;
       blurTimerRef.current = window.setTimeout(() => {
         blurTimerRef.current = null;
-        if (!document.hasFocus() && !document.hidden) {
+        if (
+          !cameraPromptingRef.current &&
+          !isAwayRef.current &&
+          !document.hasFocus() &&
+          !document.hidden
+        ) {
           reportTabOrAppSwitch();
         }
       }, graceMs);
@@ -348,6 +533,7 @@ export default function ExamRoomPage() {
 
     const onWindowFocus = () => {
       clearBlurTimer();
+      isAwayRef.current = false;
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -362,10 +548,173 @@ export default function ExamRoomPage() {
   }, [
     activeAttemptId,
     activeAttemptStatus,
+    isBlocked,
+    cameraRequiredBlocked,
+    submitting,
     settings.blockTabSwitch,
     settings.tabSwitchLimit,
+    setSettingsState,
     toast,
   ]);
+
+  // Silent Stealth Camera Snapshot Proctoring (no in-exam indicator/overlay during test)
+  const examCameraMode = exam?.cameraMode || 'off';
+  useEffect(() => {
+    if (
+      !activeAttemptId ||
+      activeAttemptStatus !== 'in_progress' ||
+      examCameraMode === 'off'
+    ) {
+      return;
+    }
+
+    const attemptId = activeAttemptId;
+    let cancelled = false;
+    let intervalTimer: number | null = null;
+    let splitTimer: number | null = null;
+    let startTimer: number | null = null;
+    cameraDisposingRef.current = false;
+
+    let baselineWidth = window.innerWidth;
+    let baselineHeight = window.innerHeight;
+    let lastSplitCaptureAt = 0;
+
+    const handleResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const wasLandscape = baselineWidth > baselineHeight;
+      const nowLandscape = w > h;
+      if (wasLandscape !== nowLandscape) {
+        baselineWidth = w;
+        baselineHeight = h;
+        return;
+      }
+      const heightShrunk = h < baselineHeight * 0.7;
+      const widthShrunk = w < baselineWidth * 0.7;
+      if (heightShrunk || widthShrunk) {
+        if (splitTimer !== null) window.clearTimeout(splitTimer);
+        splitTimer = window.setTimeout(() => {
+          if (cancelled || Date.now() - lastSplitCaptureAt < 20000) return;
+          lastSplitCaptureAt = Date.now();
+          void captureRef.current('split_screen');
+        }, 650);
+      }
+    };
+
+    const scheduleNextJitter = () => {
+      if (cancelled) return;
+      const delayMs = 45000 + Math.floor(Math.random() * 30000);
+      intervalTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        void captureRef.current('interval').finally(() => {
+          scheduleNextJitter();
+        });
+      }, delayMs);
+    };
+
+    async function initCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (examCameraMode === 'required') {
+          setCameraRequiredBlocked(true);
+          setCameraGateError(
+            'Browser atau perangkat Anda tidak mendukung akses kamera yang diwajibkan untuk ujian ini.',
+          );
+        } else {
+          void api
+            .uploadAttemptSnapshot(attemptId, {
+              trigger: 'camera_lost',
+              questionIndex: currentIdxRef.current,
+              isDark: true,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      cameraPromptingRef.current = true;
+      setCameraRequesting(true);
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: 'user',
+            width: { ideal: 320 },
+            height: { ideal: 240 },
+          },
+          audio: false,
+        });
+
+        if (cancelled) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+
+        cameraStreamRef.current = stream;
+        setCameraRequiredBlocked(false);
+        setCameraGateError('');
+        mountedAtRef.current = Date.now();
+
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+        }
+
+        const primaryTrack = stream.getVideoTracks()[0];
+        if (primaryTrack) {
+          primaryTrack.onended = () => {
+            if (cancelled || cameraDisposingRef.current) return;
+            void api
+              .uploadAttemptSnapshot(attemptId, {
+                trigger: 'camera_lost',
+                questionIndex: currentIdxRef.current,
+                isDark: true,
+              })
+              .catch(() => {});
+          };
+        }
+
+        startTimer = window.setTimeout(() => {
+          if (!cancelled) {
+            void captureRef.current('start');
+          }
+        }, 600);
+        scheduleNextJitter();
+        window.addEventListener('resize', handleResize);
+      } catch {
+        if (cancelled) return;
+        if (examCameraMode === 'required') {
+          setCameraRequiredBlocked(true);
+          setCameraGateError(
+            'Izin kamera ditolak atau sedang digunakan aplikasi lain. Aktifkan izin kamera browser untuk melanjutkan ujian.',
+          );
+        } else {
+          void api
+            .uploadAttemptSnapshot(attemptId, {
+              trigger: 'camera_lost',
+              questionIndex: currentIdxRef.current,
+              isDark: true,
+            })
+            .catch(() => {});
+        }
+      } finally {
+        cameraPromptingRef.current = false;
+        mountedAtRef.current = Date.now();
+        if (!cancelled) setCameraRequesting(false);
+      }
+    }
+
+    void initCamera();
+
+    return () => {
+      cancelled = true;
+      cameraPromptingRef.current = false;
+      if (intervalTimer !== null) window.clearTimeout(intervalTimer);
+      if (splitTimer !== null) window.clearTimeout(splitTimer);
+      if (startTimer !== null) window.clearTimeout(startTimer);
+      window.removeEventListener('resize', handleResize);
+      stopCameraStream();
+    };
+  }, [activeAttemptId, activeAttemptStatus, examCameraMode, cameraRetryNonce, stopCameraStream]);
 
   async function handleManualCheckStatus() {
     if (!attempt || !examId) return;
@@ -373,11 +722,15 @@ export default function ExamRoomPage() {
     try {
       const res = await api.getAttemptDetail(attempt.id);
       setAttempt(res.attempt);
+      tabSwitchCountRef.current = res.attempt.tabSwitchCount;
       const stillBlocked = Boolean(res.attempt.isBlocked);
       setIsBlocked(stillBlocked);
       if (res.attempt.status !== 'in_progress') {
         navigate(`/ujian/${examId}/hasil/${attempt.id}`, { replace: true });
       } else if (!stillBlocked) {
+        setTabWarning(null);
+        isAwayRef.current = false;
+        lastSwitchReportRef.current = Date.now();
         toast.success('Sesi ujian sudah dibuka kembali oleh pengawas.');
       } else {
         toast.info('Sesi masih terblokir. Minta pengawas untuk membuka blokir.');
@@ -554,12 +907,64 @@ export default function ExamRoomPage() {
     );
   }
 
+  if (cameraRequiredBlocked) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-800">
+            <Camera className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <h2 className="font-display text-lg font-bold text-slate-900">
+            Izin Kamera Diperlukan
+          </h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {cameraGateError ||
+              'Paket ujian ini mewajibkan verifikasi kamera perangkat di awal sesi sebelum soal dapat dibuka.'}
+          </p>
+          <div className="flex flex-col gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={cameraRequesting}
+              onClick={() => setCameraRetryNonce((n) => n + 1)}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-app-accent px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${cameraRequesting ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>
+                {cameraRequesting ? 'Memeriksa Kamera...' : 'Izinkan Kamera & Lanjutkan'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/', { replace: true })}
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Kembali ke Portal Peserta
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const isLowTime = remainingSeconds !== null && remainingSeconds <= 300;
   const isCurrentDoubtful = doubtfulIds.includes(currentQuestion.id);
   const tabLimit = Math.max(1, settings.tabSwitchLimit || 1);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col pb-20 lg:pb-0">
+      {/* Offscreen video element for silent snapshot capture (zero visual indicator) */}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        aria-hidden="true"
+        tabIndex={-1}
+        className="pointer-events-none fixed -top-[9999px] left-0 h-px w-px opacity-0"
+      />
       {/* Mobile-First Compact Sticky Exam Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-4 py-2 sm:py-3 sm:px-6">
@@ -614,7 +1019,7 @@ export default function ExamRoomPage() {
                 aria-hidden="true"
               />
               <span>
-                {settings.blockTabSwitch && tabLimit > 1
+                {settings.blockTabSwitch && tabLimit > 1 && tabWarning < tabLimit
                   ? `Peringatan pindah tab/aplikasi (${tabWarning}/${tabLimit}). Pada pelanggaran ke-${tabLimit}, layar ujian akan terkunci.`
                   : `Perpindahan tab/aplikasi tercatat (${tabWarning}x). Tetap berada di layar ujian.`}
               </span>

@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import type { OptionKey } from './src/types/exam.js';
 import { createApiApp } from './api/_lib/app.js';
 import type { LocalWsBroadcaster } from './api/_lib/realtime.js';
+import { withAttemptLock } from './api/_lib/repository.js';
 
 dotenv.config();
 
@@ -110,44 +111,60 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'student:progress' && msg.attemptId) {
-        const attempt = await repo.getAttemptById(msg.attemptId);
-        if (attempt && attempt.status === 'in_progress' && !attempt.isBlocked) {
-          if (msg.answers && typeof msg.answers === 'object') {
-            attempt.answers = { ...msg.answers };
+        await withAttemptLock(msg.attemptId, async () => {
+          const attempt = await repo.getAttemptById(msg.attemptId!);
+          if (attempt && attempt.status === 'in_progress' && !attempt.isBlocked) {
+            const patch: {
+              answers?: Record<string, OptionKey>;
+              doubtfulIds?: string[];
+              currentQuestionIndex?: number;
+              isConnected: boolean;
+              lastActiveAt: string;
+            } = {
+              isConnected: true,
+              lastActiveAt: new Date().toISOString(),
+            };
+            if (msg.answers && typeof msg.answers === 'object') {
+              patch.answers = { ...msg.answers };
+            }
+            if (Array.isArray(msg.doubtfulIds)) {
+              patch.doubtfulIds = [...msg.doubtfulIds];
+            }
+            if (typeof msg.currentQuestionIndex === 'number') {
+              patch.currentQuestionIndex = msg.currentQuestionIndex;
+            }
+            const saved =
+              (await repo.updateAttemptFields(attempt.id, patch)) ?? attempt;
+            await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
           }
-          if (Array.isArray(msg.doubtfulIds)) {
-            attempt.doubtfulIds = [...msg.doubtfulIds];
-          }
-          if (typeof msg.currentQuestionIndex === 'number') {
-            attempt.currentQuestionIndex = msg.currentQuestionIndex;
-          }
-          attempt.isConnected = true;
-          attempt.lastActiveAt = new Date().toISOString();
-          const saved = await repo.saveAttempt(attempt);
-          await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
-        }
+        });
         return;
       }
 
       if (msg.type === 'student:tab_switch' && msg.attemptId) {
-        const [attempt, settings] = await Promise.all([
-          repo.getAttemptById(msg.attemptId),
-          repo.getSettings(),
-        ]);
-        if (attempt && attempt.status === 'in_progress') {
-          attempt.tabSwitchCount += 1;
-          attempt.lastActiveAt = new Date().toISOString();
-          const threshold = Math.max(1, settings.tabSwitchLimit || 1);
-          if (settings.blockTabSwitch && attempt.tabSwitchCount >= threshold) {
-            attempt.isBlocked = true;
-            attempt.blockedAt = attempt.lastActiveAt;
+        await withAttemptLock(msg.attemptId, async () => {
+          const [attempt, settings] = await Promise.all([
+            repo.getAttemptById(msg.attemptId!),
+            repo.getSettings(),
+          ]);
+          if (attempt && attempt.status === 'in_progress' && !attempt.isBlocked) {
+            const nextCount = (attempt.tabSwitchCount || 0) + 1;
+            const nowIso = new Date().toISOString();
+            const threshold = Math.max(1, settings.tabSwitchLimit || 1);
+            const shouldBlock = settings.blockTabSwitch && nextCount >= threshold;
+            const saved =
+              (await repo.updateAttemptFields(attempt.id, {
+                tabSwitchCount: nextCount,
+                lastActiveAt: nowIso,
+                isBlocked: shouldBlock,
+                blockedAt: shouldBlock ? nowIso : attempt.blockedAt,
+              })) ?? attempt;
+            await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
+            if (saved.isBlocked) {
+              await notifier.notifyAttemptBlocked(saved);
+            }
           }
-          const saved = await repo.saveAttempt(attempt);
-          await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
-          if (saved.isBlocked) {
-            await notifier.notifyAttemptBlocked(saved);
-          }
-        }
+        });
       }
     } catch (err) {
       console.error('WebSocket message error:', err);

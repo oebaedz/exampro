@@ -4,14 +4,17 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   AppSettings,
   Exam,
+  ExamCameraMode,
   OptionKey,
   PublicScheduleItem,
   Question,
+  SnapshotTrigger,
   StudentAttempt,
   StudentParticipant,
 } from '../../src/types/exam.js';
 import {
   SmartExamRepository,
+  withAttemptLock,
   type ExamRepository,
 } from './repository.js';
 import { RealtimeNotifier, type LocalWsBroadcaster } from './realtime.js';
@@ -22,6 +25,49 @@ function timingSafeVerify(input: string, expected: string): boolean {
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
+
+const SNAPSHOT_SIGNING_SECRET = crypto.randomBytes(32);
+
+function signSnapshotToken(
+  attemptId: string,
+  snapshotId: string,
+  exp: number,
+  adminPasscode: string,
+): string {
+  return crypto
+    .createHmac('sha256', Buffer.concat([SNAPSHOT_SIGNING_SECRET, Buffer.from(adminPasscode, 'utf8')]))
+    .update(`${attemptId}:${snapshotId}:${exp}`)
+    .digest('hex');
+}
+
+function verifySnapshotToken(
+  attemptId: string,
+  snapshotId: string,
+  expRaw: string | undefined,
+  sigRaw: string | undefined,
+  adminPasscode: string,
+): boolean {
+  if (!expRaw || !sigRaw) return false;
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expected = signSnapshotToken(attemptId, snapshotId, exp, adminPasscode);
+  return timingSafeVerify(sigRaw, expected);
+}
+
+function normalizeCameraMode(val: unknown): ExamCameraMode {
+  if (val === 'required' || val === 'optional' || val === 'off') return val;
+  return 'off';
+}
+
+const VALID_SNAPSHOT_TRIGGERS: SnapshotTrigger[] = [
+  'start',
+  'interval',
+  'tab_switch',
+  'split_screen',
+  'camera_dark',
+  'camera_lost',
+  'submit',
+];
 
 function normalizeScheduleIso(val: unknown): string | null {
   if (typeof val !== 'string' || !val.trim()) return null;
@@ -607,6 +653,7 @@ export function createApiApp(options?: {
         passingScore: Number(body.passingScore) || 75,
         status: body.status || 'active',
         shuffleQuestions: Boolean(body.shuffleQuestions),
+        cameraMode: normalizeCameraMode(body.cameraMode),
         scheduledStart,
         scheduledEnd,
         createdAt: new Date().toISOString(),
@@ -662,6 +709,7 @@ export function createApiApp(options?: {
             Number(body.passingScore) >= 0 ? Number(body.passingScore) : 75,
           status: body.status || 'active',
           shuffleQuestions: Boolean(body.shuffleQuestions),
+          cameraMode: normalizeCameraMode(body.cameraMode),
           scheduledStart,
           scheduledEnd,
           createdAt: new Date().toISOString(),
@@ -746,6 +794,10 @@ export function createApiApp(options?: {
           body.shuffleQuestions !== undefined
             ? Boolean(body.shuffleQuestions)
             : existing.shuffleQuestions,
+        cameraMode:
+          body.cameraMode !== undefined
+            ? normalizeCameraMode(body.cameraMode)
+            : (existing.cameraMode ?? 'off'),
         scheduledStart: nextScheduledStart,
         scheduledEnd: nextScheduledEnd,
         questions: Array.isArray(body.questions)
@@ -964,6 +1016,8 @@ export function createApiApp(options?: {
         currentQuestionIndex: 0,
         status: 'in_progress',
         tabSwitchCount: 0,
+        snapshotCount: 0,
+        cameraWarning: null,
         isBlocked: false,
         blockedAt: null,
         startedAt: nowIso,
@@ -992,57 +1046,76 @@ export function createApiApp(options?: {
 
   app.put('/api/attempts/:attemptId/progress', async (req, res) => {
     try {
-      const attempt = await repo.getAttemptById(req.params.attemptId);
-      if (!attempt) {
-        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
-        return;
-      }
-      if (attempt.status !== 'in_progress') {
-        res.status(409).json({ error: 'Ujian sudah dikumpulkan.', attempt });
-        return;
-      }
-      if (attempt.isBlocked) {
-        res
-          .status(423)
-          .json({ error: 'Sesi ujian terblokir sementara.', attempt });
-        return;
-      }
+      const result = await withAttemptLock(req.params.attemptId, async () => {
+        const attempt = await repo.getAttemptById(req.params.attemptId);
+        if (!attempt) {
+          return { status: 404 as const, body: { error: 'Sesi ujian tidak ditemukan.' } };
+        }
+        if (attempt.status !== 'in_progress') {
+          return {
+            status: 409 as const,
+            body: { error: 'Ujian sudah dikumpulkan.', attempt },
+          };
+        }
+        if (attempt.isBlocked) {
+          return {
+            status: 423 as const,
+            body: { error: 'Sesi ujian terblokir sementara.', attempt },
+          };
+        }
 
-      const { answers, doubtfulIds, currentQuestionIndex } = req.body as {
-        answers?: Record<string, OptionKey>;
-        doubtfulIds?: string[];
-        currentQuestionIndex?: number;
-      };
-      if (answers && typeof answers === 'object') {
-        attempt.answers = { ...answers };
-      }
-      if (Array.isArray(doubtfulIds)) {
-        attempt.doubtfulIds = [...doubtfulIds];
-      }
-      if (typeof currentQuestionIndex === 'number') {
-        attempt.currentQuestionIndex = currentQuestionIndex;
-      }
+        const { answers, doubtfulIds, currentQuestionIndex } = req.body as {
+          answers?: Record<string, OptionKey>;
+          doubtfulIds?: string[];
+          currentQuestionIndex?: number;
+        };
 
-      const exam = await repo.getExamById(attempt.examId);
-      const endMs = exam?.scheduledEnd ? Date.parse(exam.scheduledEnd) : NaN;
-      if (exam && !Number.isNaN(endMs) && Date.now() > endMs + 2 * 60 * 1000) {
-        gradeAttempt(attempt, exam, true);
-        const savedExpired = await repo.saveAttempt(attempt);
-        await notifier.notifyAttemptUpdated(savedExpired, 'attempt:submitted');
-        res.status(409).json({
-          error:
-            'Batas jadwal ujian telah berakhir. Jawaban Anda telah dikumpulkan otomatis.',
-          attempt: savedExpired,
-        });
-        return;
-      }
+        const exam = await repo.getExamById(attempt.examId);
+        const endMs = exam?.scheduledEnd ? Date.parse(exam.scheduledEnd) : NaN;
+        if (exam && !Number.isNaN(endMs) && Date.now() > endMs + 2 * 60 * 1000) {
+          if (answers && typeof answers === 'object') {
+            attempt.answers = { ...answers };
+          }
+          if (Array.isArray(doubtfulIds)) {
+            attempt.doubtfulIds = [...doubtfulIds];
+          }
+          if (typeof currentQuestionIndex === 'number') {
+            attempt.currentQuestionIndex = currentQuestionIndex;
+          }
+          gradeAttempt(attempt, exam, true);
+          const savedExpired = await repo.saveAttempt(attempt);
+          await notifier.notifyAttemptUpdated(savedExpired, 'attempt:submitted');
+          return {
+            status: 409 as const,
+            body: {
+              error:
+                'Batas jadwal ujian telah berakhir. Jawaban Anda telah dikumpulkan otomatis.',
+              attempt: savedExpired,
+            },
+          };
+        }
 
-      attempt.isConnected = true;
-      attempt.lastActiveAt = new Date().toISOString();
+        const patch: Partial<StudentAttempt> = {
+          isConnected: true,
+          lastActiveAt: new Date().toISOString(),
+        };
+        if (answers && typeof answers === 'object') {
+          patch.answers = { ...answers };
+        }
+        if (Array.isArray(doubtfulIds)) {
+          patch.doubtfulIds = [...doubtfulIds];
+        }
+        if (typeof currentQuestionIndex === 'number') {
+          patch.currentQuestionIndex = currentQuestionIndex;
+        }
 
-      const saved = await repo.saveAttempt(attempt);
-      await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
-      res.json({ attempt: saved });
+        const saved =
+          (await repo.updateAttemptFields(attempt.id, patch)) ?? attempt;
+        await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
+        return { status: 200 as const, body: { attempt: saved } };
+      });
+
+      res.status(result.status).json(result.body);
     } catch (err) {
       console.error('Save progress error:', err);
       res.status(500).json({ error: 'Gagal menyimpan progres jawaban.' });
@@ -1051,31 +1124,59 @@ export function createApiApp(options?: {
 
   app.post('/api/attempts/:attemptId/tab-switch', async (req, res) => {
     try {
-      const [attempt, settings] = await Promise.all([
-        repo.getAttemptById(req.params.attemptId),
-        repo.getSettings(),
-      ]);
-      if (!attempt) {
-        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
-        return;
-      }
-      if (attempt.status === 'in_progress') {
-        attempt.tabSwitchCount += 1;
-        attempt.lastActiveAt = new Date().toISOString();
+      const result = await withAttemptLock(req.params.attemptId, async () => {
+        const [attempt, settings] = await Promise.all([
+          repo.getAttemptById(req.params.attemptId),
+          repo.getSettings(),
+        ]);
+        if (!attempt) {
+          return {
+            status: 404 as const,
+            body: { error: 'Sesi ujian tidak ditemukan.' },
+          };
+        }
+
         const threshold = Math.max(1, settings.tabSwitchLimit || 1);
-        if (settings.blockTabSwitch && attempt.tabSwitchCount >= threshold) {
-          attempt.isBlocked = true;
-          attempt.blockedAt = attempt.lastActiveAt;
+        if (attempt.status === 'in_progress' && !attempt.isBlocked) {
+          const nextCount = (attempt.tabSwitchCount || 0) + 1;
+          const nowIso = new Date().toISOString();
+          const shouldBlock = settings.blockTabSwitch && nextCount >= threshold;
+          const patch: Partial<StudentAttempt> = {
+            tabSwitchCount: nextCount,
+            lastActiveAt: nowIso,
+            isBlocked: shouldBlock,
+            blockedAt: shouldBlock ? nowIso : attempt.blockedAt,
+          };
+          const saved =
+            (await repo.updateAttemptFields(attempt.id, patch)) ?? {
+              ...attempt,
+              ...patch,
+            };
+          await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
+          if (saved.isBlocked) {
+            await notifier.notifyAttemptBlocked(saved);
+          }
+          return {
+            status: 200 as const,
+            body: {
+              attempt: saved,
+              blockTabSwitch: settings.blockTabSwitch,
+              tabSwitchLimit: threshold,
+            },
+          };
         }
-        const saved = await repo.saveAttempt(attempt);
-        await notifier.notifyAttemptUpdated(saved, 'attempt:updated');
-        if (saved.isBlocked) {
-          await notifier.notifyAttemptBlocked(saved);
-        }
-        res.json({ attempt: saved });
-        return;
-      }
-      res.json({ attempt });
+
+        return {
+          status: 200 as const,
+          body: {
+            attempt,
+            blockTabSwitch: settings.blockTabSwitch,
+            tabSwitchLimit: threshold,
+          },
+        };
+      });
+
+      res.status(result.status).json(result.body);
     } catch (err) {
       console.error('Tab switch report error:', err);
       res.status(500).json({ error: 'Gagal mencatat status pindah tab.' });
@@ -1088,20 +1189,33 @@ export function createApiApp(options?: {
       return;
     }
     try {
-      const attempt = await repo.getAttemptById(req.params.attemptId);
-      if (!attempt) {
-        res.status(404).json({ error: 'Sesi siswa tidak ditemukan.' });
-        return;
-      }
-      attempt.isBlocked = false;
-      attempt.blockedAt = null;
-      attempt.lastActiveAt = new Date().toISOString();
-      const saved = await repo.saveAttempt(attempt);
-      await Promise.all([
-        notifier.notifyAttemptUpdated(saved, 'attempt:updated'),
-        notifier.notifyAttemptUnblocked(saved),
-      ]);
-      res.json({ attempt: saved });
+      const result = await withAttemptLock(req.params.attemptId, async () => {
+        const attempt = await repo.getAttemptById(req.params.attemptId);
+        if (!attempt) {
+          return {
+            status: 404 as const,
+            body: { error: 'Sesi siswa tidak ditemukan.' },
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const saved =
+          (await repo.updateAttemptFields(attempt.id, {
+            isBlocked: false,
+            blockedAt: null,
+            lastActiveAt: nowIso,
+          })) ?? {
+            ...attempt,
+            isBlocked: false,
+            blockedAt: null,
+            lastActiveAt: nowIso,
+          };
+        await Promise.all([
+          notifier.notifyAttemptUpdated(saved, 'attempt:updated'),
+          notifier.notifyAttemptUnblocked(saved),
+        ]);
+        return { status: 200 as const, body: { attempt: saved } };
+      });
+      res.status(result.status).json(result.body);
     } catch (err) {
       console.error('Unblock attempt error:', err);
       res.status(500).json({ error: 'Gagal membuka blokir sesi siswa.' });
@@ -1114,24 +1228,30 @@ export function createApiApp(options?: {
       return;
     }
     try {
-      const attempt = await repo.getAttemptById(req.params.attemptId);
-      if (!attempt) {
-        res.status(404).json({ error: 'Sesi siswa tidak ditemukan.' });
-        return;
-      }
-      const exam = await repo.getExamById(attempt.examId);
-      if (!exam) {
-        res.status(404).json({ error: 'Paket ujian tidak ditemukan.' });
-        return;
-      }
-      if (attempt.status === 'in_progress') {
-        gradeAttempt(attempt, exam, false);
-        const saved = await repo.saveAttempt(attempt);
-        await notifier.notifyAttemptForceSubmitted(saved);
-        res.json({ attempt: saved });
-        return;
-      }
-      res.json({ attempt });
+      const result = await withAttemptLock(req.params.attemptId, async () => {
+        const attempt = await repo.getAttemptById(req.params.attemptId);
+        if (!attempt) {
+          return {
+            status: 404 as const,
+            body: { error: 'Sesi siswa tidak ditemukan.' },
+          };
+        }
+        const exam = await repo.getExamById(attempt.examId);
+        if (!exam) {
+          return {
+            status: 404 as const,
+            body: { error: 'Paket ujian tidak ditemukan.' },
+          };
+        }
+        if (attempt.status === 'in_progress') {
+          gradeAttempt(attempt, exam, false);
+          const saved = await repo.saveAttempt(attempt);
+          await notifier.notifyAttemptForceSubmitted(saved);
+          return { status: 200 as const, body: { attempt: saved } };
+        }
+        return { status: 200 as const, body: { attempt } };
+      });
+      res.status(result.status).json(result.body);
     } catch (err) {
       console.error('Force submit attempt error:', err);
       res.status(500).json({ error: 'Gagal mengumpulkan paksa ujian siswa.' });
@@ -1140,37 +1260,43 @@ export function createApiApp(options?: {
 
   app.post('/api/attempts/:attemptId/submit', async (req, res) => {
     try {
-      const attempt = await repo.getAttemptById(req.params.attemptId);
-      if (!attempt) {
-        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
-        return;
-      }
-      const exam = await repo.getExamById(attempt.examId);
-      if (!exam) {
-        res.status(404).json({ error: 'Paket ujian tidak ditemukan.' });
-        return;
-      }
-
-      if (attempt.status === 'in_progress') {
-        const { answers, doubtfulIds, timedOut } = req.body as {
-          answers?: Record<string, OptionKey>;
-          doubtfulIds?: string[];
-          timedOut?: boolean;
-        };
-        if (answers && typeof answers === 'object') {
-          attempt.answers = { ...answers };
+      const result = await withAttemptLock(req.params.attemptId, async () => {
+        const attempt = await repo.getAttemptById(req.params.attemptId);
+        if (!attempt) {
+          return {
+            status: 404 as const,
+            body: { error: 'Sesi ujian tidak ditemukan.' },
+          };
         }
-        if (Array.isArray(doubtfulIds)) {
-          attempt.doubtfulIds = [...doubtfulIds];
+        const exam = await repo.getExamById(attempt.examId);
+        if (!exam) {
+          return {
+            status: 404 as const,
+            body: { error: 'Paket ujian tidak ditemukan.' },
+          };
         }
-        gradeAttempt(attempt, exam, Boolean(timedOut));
-        const saved = await repo.saveAttempt(attempt);
-        await notifier.notifyAttemptUpdated(saved, 'attempt:submitted');
-        res.json({ attempt: saved });
-        return;
-      }
 
-      res.json({ attempt });
+        if (attempt.status === 'in_progress') {
+          const { answers, doubtfulIds, timedOut } = req.body as {
+            answers?: Record<string, OptionKey>;
+            doubtfulIds?: string[];
+            timedOut?: boolean;
+          };
+          if (answers && typeof answers === 'object') {
+            attempt.answers = { ...answers };
+          }
+          if (Array.isArray(doubtfulIds)) {
+            attempt.doubtfulIds = [...doubtfulIds];
+          }
+          gradeAttempt(attempt, exam, Boolean(timedOut));
+          const saved = await repo.saveAttempt(attempt);
+          await notifier.notifyAttemptUpdated(saved, 'attempt:submitted');
+          return { status: 200 as const, body: { attempt: saved } };
+        }
+
+        return { status: 200 as const, body: { attempt } };
+      });
+      res.status(result.status).json(result.body);
     } catch (err) {
       console.error('Submit attempt error:', err);
       res.status(500).json({ error: 'Gagal mengumpulkan ujian.' });
@@ -1285,6 +1411,178 @@ export function createApiApp(options?: {
     } catch (err) {
       console.error('Get attempt detail error:', err);
       res.status(500).json({ error: 'Gagal memuat rincian jawaban siswa.' });
+    }
+  });
+
+  app.post('/api/attempts/:attemptId/snapshots', async (req, res) => {
+    try {
+      const attempt = await repo.getAttemptById(req.params.attemptId);
+      if (!attempt) {
+        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
+        return;
+      }
+
+      const body = req.body as {
+        imageDataUrl?: string;
+        trigger?: SnapshotTrigger;
+        questionIndex?: number;
+        isDark?: boolean;
+      };
+
+      const trigger: SnapshotTrigger = VALID_SNAPSHOT_TRIGGERS.includes(
+        body.trigger as SnapshotTrigger,
+      )
+        ? (body.trigger as SnapshotTrigger)
+        : 'interval';
+
+      // Reject late uploads except final submit snapshot right around finish
+      if (attempt.status !== 'in_progress' && trigger !== 'submit') {
+        res.status(409).json({ error: 'Sesi ujian sudah berakhir.' });
+        return;
+      }
+
+      let jpegBuffer: Buffer | null = null;
+      if (typeof body.imageDataUrl === 'string' && body.imageDataUrl.trim()) {
+        const match = body.imageDataUrl.match(
+          /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/,
+        );
+        if (!match) {
+          res.status(400).json({ error: 'Format gambar snapshot tidak valid.' });
+          return;
+        }
+        const buf = Buffer.from(match[1], 'base64');
+        if (buf.length > 600 * 1024) {
+          res.status(413).json({ error: 'Ukuran gambar snapshot terlalu besar.' });
+          return;
+        }
+        jpegBuffer = buf;
+      }
+
+      const isDark = Boolean(body.isDark || trigger === 'camera_dark');
+      const questionIndex = Math.max(
+        0,
+        Number(body.questionIndex ?? attempt.currentQuestionIndex) || 0,
+      );
+
+      const snapshot = await repo.saveSnapshot({
+        attemptId: attempt.id,
+        examId: attempt.examId,
+        trigger,
+        capturedAt: new Date().toISOString(),
+        questionIndex,
+        isDark,
+        jpegBuffer,
+      });
+
+      const savedAttempt = await withAttemptLock(attempt.id, async () => {
+        const latest = (await repo.getAttemptById(attempt.id)) ?? attempt;
+        const nextSnapshotCount = (latest.snapshotCount ?? 0) + 1;
+        let nextWarning = latest.cameraWarning ?? null;
+        if (trigger === 'camera_lost') {
+          nextWarning = 'Kamera mati / izin dicabut';
+        } else if (isDark) {
+          nextWarning = 'Kamera tertutup / gelap';
+        } else if (jpegBuffer) {
+          nextWarning = null;
+        }
+        return (
+          (await repo.updateAttemptFields(latest.id, {
+            snapshotCount: nextSnapshotCount,
+            cameraWarning: nextWarning,
+            lastActiveAt: new Date().toISOString(),
+          })) ?? {
+            ...latest,
+            snapshotCount: nextSnapshotCount,
+            cameraWarning: nextWarning,
+          }
+        );
+      });
+      await notifier.notifyAttemptUpdated(savedAttempt, 'attempt:updated');
+
+      res.status(201).json({ snapshot, attempt: savedAttempt });
+    } catch (err) {
+      console.error('Upload snapshot error:', err);
+      res.status(500).json({ error: 'Gagal menyimpan snapshot kamera.' });
+    }
+  });
+
+  app.get('/api/attempts/:attemptId/snapshots', async (req, res) => {
+    if (!(await isAdminRequest(req, repo))) {
+      res.status(401).json({ error: 'Akses ditolak.' });
+      return;
+    }
+    try {
+      const attempt = await repo.getAttemptById(req.params.attemptId);
+      if (!attempt) {
+        res.status(404).json({ error: 'Sesi siswa tidak ditemukan.' });
+        return;
+      }
+      const list = await repo.listAttemptSnapshots(attempt.id);
+      const passcode = await repo.getAdminPasscode();
+      const exp = Date.now() + 60 * 60 * 1000;
+      const snapshots = list.map((item) => {
+        if (!item.hasImage || item.url) return item;
+        const sig = signSnapshotToken(attempt.id, item.id, exp, passcode);
+        return {
+          ...item,
+          url: `/api/attempts/${encodeURIComponent(attempt.id)}/snapshots/${encodeURIComponent(item.id)}/image?exp=${exp}&sig=${sig}`,
+        };
+      });
+      res.json({ snapshots });
+    } catch (err) {
+      console.error('List snapshots error:', err);
+      res.status(500).json({ error: 'Gagal memuat foto pengawasan.' });
+    }
+  });
+
+  app.get(
+    '/api/attempts/:attemptId/snapshots/:snapshotId/image',
+    async (req, res) => {
+      try {
+        const isAdmin = await isAdminRequest(req, repo);
+        if (!isAdmin) {
+          const passcode = await repo.getAdminPasscode();
+          const okToken = verifySnapshotToken(
+            req.params.attemptId,
+            req.params.snapshotId,
+            typeof req.query.exp === 'string' ? req.query.exp : undefined,
+            typeof req.query.sig === 'string' ? req.query.sig : undefined,
+            passcode,
+          );
+          if (!okToken) {
+            res.status(401).json({ error: 'Akses ditolak.' });
+            return;
+          }
+        }
+        const buf = await repo.getSnapshotImage(
+          req.params.attemptId,
+          req.params.snapshotId,
+        );
+        if (!buf) {
+          res.status(404).json({ error: 'Foto tidak ditemukan.' });
+          return;
+        }
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Cache-Control', 'private, max-age=1800');
+        res.send(buf);
+      } catch (err) {
+        console.error('Get snapshot image error:', err);
+        res.status(500).json({ error: 'Gagal memuat gambar.' });
+      }
+    },
+  );
+
+  app.delete('/api/exams/:examId/snapshots', async (req, res) => {
+    if (!(await isAdminRequest(req, repo))) {
+      res.status(401).json({ error: 'Akses ditolak.' });
+      return;
+    }
+    try {
+      const result = await repo.clearExamSnapshots(req.params.examId);
+      res.json({ ok: true, deletedCount: result.deletedCount });
+    } catch (err) {
+      console.error('Clear exam snapshots error:', err);
+      res.status(500).json({ error: 'Gagal membersihkan foto pengawasan.' });
     }
   });
 

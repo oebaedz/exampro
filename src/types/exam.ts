@@ -18,6 +18,29 @@ export interface Question {
 
 export type ExamStatus = 'draft' | 'active' | 'closed';
 
+export type ExamCameraMode = 'off' | 'optional' | 'required';
+
+export type SnapshotTrigger =
+  | 'start'
+  | 'interval'
+  | 'tab_switch'
+  | 'split_screen'
+  | 'camera_dark'
+  | 'camera_lost'
+  | 'submit';
+
+export interface AttemptSnapshot {
+  id: string;
+  attemptId: string;
+  examId: string;
+  trigger: SnapshotTrigger;
+  capturedAt: string;
+  questionIndex: number;
+  isDark: boolean;
+  hasImage: boolean;
+  url?: string;
+}
+
 export interface Exam {
   id: string;
   title: string;
@@ -29,6 +52,7 @@ export interface Exam {
   passingScore: number;
   status: ExamStatus;
   shuffleQuestions: boolean;
+  cameraMode?: ExamCameraMode;
   scheduledStart?: string | null;
   scheduledEnd?: string | null;
   createdAt: string;
@@ -88,6 +112,8 @@ export interface StudentAttempt {
   currentQuestionIndex: number;
   status: AttemptStatus;
   tabSwitchCount: number;
+  snapshotCount?: number;
+  cameraWarning?: string | null;
   isBlocked: boolean;
   blockedAt: string | null;
   startedAt: string;

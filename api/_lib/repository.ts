@@ -4,11 +4,14 @@ import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   AppSettings,
+  AttemptSnapshot,
   Exam,
+  ExamCameraMode,
   ExamStatus,
   OptionKey,
   Question,
   QuestionOption,
+  SnapshotTrigger,
   StudentAttempt,
   StudentParticipant,
 } from '../../src/types/exam.js';
@@ -18,6 +21,51 @@ import {
   DEFAULT_SETTINGS,
   type StoreState,
 } from './seed.js';
+
+export interface SaveSnapshotInput {
+  attemptId: string;
+  examId: string;
+  trigger: SnapshotTrigger;
+  capturedAt: string;
+  questionIndex: number;
+  isDark: boolean;
+  jpegBuffer?: Buffer | null;
+}
+
+export interface StoredSnapshotMeta {
+  id: string;
+  attemptId: string;
+  examId: string;
+  storagePath: string | null;
+  trigger: SnapshotTrigger;
+  capturedAt: string;
+  questionIndex: number;
+  isDark: boolean;
+}
+
+const attemptLockQueues = new Map<string, Promise<void>>();
+
+export async function withAttemptLock<T>(
+  attemptId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = attemptLockQueues.get(attemptId) ?? Promise.resolve();
+  let release!: () => void;
+  const nextGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => nextGate);
+  attemptLockQueues.set(attemptId, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (attemptLockQueues.get(attemptId) === chained) {
+      attemptLockQueues.delete(attemptId);
+    }
+  }
+}
 
 export interface ExamRepository {
   readonly mode: 'supabase' | 'local';
@@ -70,8 +118,17 @@ export interface ExamRepository {
     participantNumber: string,
   ): Promise<StudentAttempt | null>;
   saveAttempt(attempt: StudentAttempt): Promise<StudentAttempt>;
+  updateAttemptFields(
+    attemptId: string,
+    fields: Partial<StudentAttempt>,
+  ): Promise<StudentAttempt | null>;
   saveAttemptsBatch(attempts: StudentAttempt[]): Promise<void>;
   deleteAttempt(attemptId: string): Promise<void>;
+
+  saveSnapshot(input: SaveSnapshotInput): Promise<AttemptSnapshot>;
+  listAttemptSnapshots(attemptId: string): Promise<AttemptSnapshot[]>;
+  getSnapshotImage(attemptId: string, snapshotId: string): Promise<Buffer | null>;
+  clearExamSnapshots(examId: string): Promise<{ deletedCount: number }>;
 }
 
 function escapeIlikePattern(val: string): string {
@@ -124,11 +181,14 @@ export class LocalFileRepository implements ExamRepository {
             participants: parsed.participants,
             exams: parsed.exams.map((ex) => ({
               ...ex,
+              cameraMode: ex.cameraMode ?? 'off',
               scheduledStart: ex.scheduledStart ?? null,
               scheduledEnd: ex.scheduledEnd ?? null,
             })),
             attempts: parsed.attempts.map((a) => ({
               ...a,
+              snapshotCount: Number(a.snapshotCount) || 0,
+              cameraWarning: a.cameraWarning ?? null,
               isBlocked: Boolean(a.isBlocked),
               blockedAt: a.blockedAt ?? null,
               isConnected: false,
@@ -299,6 +359,7 @@ export class LocalFileRepository implements ExamRepository {
   }
 
   async deleteExam(examId: string) {
+    await this.clearExamSnapshots(examId);
     this.state.exams = this.state.exams.filter((e) => e.id !== examId);
     this.state.attempts = this.state.attempts.filter(
       (a) => a.examId !== examId,
@@ -346,6 +407,21 @@ export class LocalFileRepository implements ExamRepository {
     return attempt;
   }
 
+  async updateAttemptFields(
+    attemptId: string,
+    fields: Partial<StudentAttempt>,
+  ): Promise<StudentAttempt | null> {
+    const idx = this.state.attempts.findIndex((a) => a.id === attemptId);
+    if (idx < 0) return null;
+    const updated: StudentAttempt = {
+      ...this.state.attempts[idx],
+      ...fields,
+    };
+    this.state.attempts[idx] = updated;
+    this.saveStore(this.state);
+    return updated;
+  }
+
   async saveAttemptsBatch(attempts: StudentAttempt[]) {
     for (const attempt of attempts) {
       const idx = this.state.attempts.findIndex((a) => a.id === attempt.id);
@@ -359,10 +435,152 @@ export class LocalFileRepository implements ExamRepository {
   }
 
   async deleteAttempt(attemptId: string) {
+    const target = this.state.attempts.find((a) => a.id === attemptId);
+    if (target) {
+      this.removeLocalAttemptSnapshots(target.examId, target.id);
+    }
     this.state.attempts = this.state.attempts.filter(
       (a) => a.id !== attemptId,
     );
     this.saveStore(this.state);
+  }
+
+  private getSnapshotsBaseDir(): string {
+    return path.join(this.dataDir, 'snapshots');
+  }
+
+  private getAttemptManifestPath(attemptId: string): string {
+    const safeAttempt = attemptId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this.getSnapshotsBaseDir(), 'manifests', `${safeAttempt}.json`);
+  }
+
+  private readLocalManifest(attemptId: string): StoredSnapshotMeta[] {
+    try {
+      const file = this.getAttemptManifestPath(attemptId);
+      if (!fs.existsSync(file)) return [];
+      const raw = fs.readFileSync(file, 'utf-8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as StoredSnapshotMeta[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeLocalManifest(attemptId: string, items: StoredSnapshotMeta[]) {
+    const file = this.getAttemptManifestPath(attemptId);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf-8');
+  }
+
+  private removeLocalAttemptSnapshots(examId: string, attemptId: string) {
+    try {
+      const safeExam = examId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeAttempt = attemptId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const dir = path.join(this.getSnapshotsBaseDir(), safeExam, safeAttempt);
+      if (fs.existsSync(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      const manifest = this.getAttemptManifestPath(attemptId);
+      if (fs.existsSync(manifest)) {
+        fs.rmSync(manifest, { force: true });
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  async saveSnapshot(input: SaveSnapshotInput): Promise<AttemptSnapshot> {
+    const id = `snap-${crypto.randomUUID().slice(0, 12)}`;
+    const safeExam = input.examId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeAttempt = input.attemptId.replace(/[^a-zA-Z0-9_-]/g, '');
+    let storagePath: string | null = null;
+
+    if (input.jpegBuffer && input.jpegBuffer.length > 0) {
+      const rel = path.join(safeExam, safeAttempt, `${id}.jpg`);
+      const fullPath = path.join(this.getSnapshotsBaseDir(), rel);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, input.jpegBuffer);
+      storagePath = rel;
+    }
+
+    const record: StoredSnapshotMeta = {
+      id,
+      attemptId: input.attemptId,
+      examId: input.examId,
+      storagePath,
+      trigger: input.trigger,
+      capturedAt: input.capturedAt,
+      questionIndex: input.questionIndex,
+      isDark: input.isDark,
+    };
+
+    const existing = this.readLocalManifest(input.attemptId);
+    existing.unshift(record);
+    this.writeLocalManifest(input.attemptId, existing);
+
+    return {
+      id: record.id,
+      attemptId: record.attemptId,
+      examId: record.examId,
+      trigger: record.trigger,
+      capturedAt: record.capturedAt,
+      questionIndex: record.questionIndex,
+      isDark: record.isDark,
+      hasImage: Boolean(storagePath),
+    };
+  }
+
+  async listAttemptSnapshots(attemptId: string): Promise<AttemptSnapshot[]> {
+    const items = this.readLocalManifest(attemptId);
+    return items
+      .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))
+      .map((item) => ({
+        id: item.id,
+        attemptId: item.attemptId,
+        examId: item.examId,
+        trigger: item.trigger,
+        capturedAt: item.capturedAt,
+        questionIndex: item.questionIndex,
+        isDark: item.isDark,
+        hasImage: Boolean(item.storagePath),
+      }));
+  }
+
+  async getSnapshotImage(
+    attemptId: string,
+    snapshotId: string,
+  ): Promise<Buffer | null> {
+    const items = this.readLocalManifest(attemptId);
+    const match = items.find((i) => i.id === snapshotId);
+    if (!match?.storagePath) return null;
+    const fullPath = path.join(this.getSnapshotsBaseDir(), match.storagePath);
+    if (!fs.existsSync(fullPath)) return null;
+    return fs.readFileSync(fullPath);
+  }
+
+  async clearExamSnapshots(examId: string): Promise<{ deletedCount: number }> {
+    const safeExam = examId.replace(/[^a-zA-Z0-9_-]/g, '');
+    let deletedCount = 0;
+    const examAttempts = this.state.attempts.filter((a) => a.examId === examId);
+    for (const att of examAttempts) {
+      const manifest = this.readLocalManifest(att.id);
+      deletedCount += manifest.length;
+      this.removeLocalAttemptSnapshots(examId, att.id);
+      att.snapshotCount = 0;
+      att.cameraWarning = null;
+    }
+    try {
+      const examDir = path.join(this.getSnapshotsBaseDir(), safeExam);
+      if (fs.existsSync(examDir)) {
+        fs.rmSync(examDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+    if (examAttempts.length > 0) {
+      this.saveStore(this.state);
+    }
+    return { deletedCount };
   }
 }
 
@@ -473,6 +691,7 @@ interface ExaExamRow {
   passing_score: number;
   status: ExamStatus;
   shuffle_questions: boolean;
+  camera_mode?: ExamCameraMode | null;
   scheduled_start?: string | null;
   scheduled_end?: string | null;
   created_at: string;
@@ -503,6 +722,8 @@ interface ExaAttemptRow {
   current_question_index: number;
   status: 'in_progress' | 'submitted' | 'timed_out';
   tab_switch_count: number;
+  snapshot_count?: number | null;
+  camera_warning?: string | null;
   is_blocked: boolean;
   blocked_at: string | null;
   started_at: string;
@@ -516,6 +737,39 @@ interface ExaAttemptRow {
   passed: boolean | null;
   is_connected: boolean;
 }
+
+interface ExaSnapshotRow {
+  id: string;
+  attempt_id: string;
+  exam_id: string;
+  storage_path: string | null;
+  trigger: SnapshotTrigger;
+  captured_at: string;
+  question_index: number;
+  is_dark: boolean;
+}
+
+function isMissingColumnError(err: unknown, cols: string[]): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = (err as { message?: string }).message || '';
+  if (code === '42703' || code === 'PGRST204') return true;
+  return cols.some((c) => msg.includes(c));
+}
+
+function isMissingTableError(err: unknown, table: string): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = (err as { message?: string }).message || '';
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes(`Could not find the table`) ||
+    msg.includes(table)
+  );
+}
+
+const SNAPSHOT_BUCKET = 'exa-proctor-snapshots';
 
 function mapSettingRow(row: ExaSettingRow): AppSettings {
   return {
@@ -580,6 +834,10 @@ function mapExamRow(row: ExaExamRow, questions: Question[]): Exam {
     passingScore: Number(row.passing_score) ?? 75,
     status: row.status,
     shuffleQuestions: Boolean(row.shuffle_questions),
+    cameraMode:
+      row.camera_mode === 'required' || row.camera_mode === 'optional'
+        ? row.camera_mode
+        : 'off',
     scheduledStart: row.scheduled_start ?? null,
     scheduledEnd: row.scheduled_end ?? null,
     createdAt: row.created_at,
@@ -602,6 +860,8 @@ function mapAttemptRow(row: ExaAttemptRow): StudentAttempt {
     currentQuestionIndex: Number(row.current_question_index) || 0,
     status: row.status,
     tabSwitchCount: Number(row.tab_switch_count) || 0,
+    snapshotCount: Number(row.snapshot_count) || 0,
+    cameraWarning: row.camera_warning ?? null,
     isBlocked: Boolean(row.is_blocked),
     blockedAt: row.blocked_at ?? null,
     startedAt: row.started_at,
@@ -627,8 +887,11 @@ function mapAttemptRow(row: ExaAttemptRow): StudentAttempt {
   };
 }
 
-function attemptToRow(attempt: StudentAttempt): ExaAttemptRow {
-  return {
+function attemptToRow(
+  attempt: StudentAttempt,
+  includeCameraCols = true,
+): ExaAttemptRow {
+  const row: ExaAttemptRow = {
     id: attempt.id,
     exam_id: attempt.examId,
     exam_title: attempt.examTitle,
@@ -655,15 +918,71 @@ function attemptToRow(attempt: StudentAttempt): ExaAttemptRow {
     passed: attempt.passed,
     is_connected: attempt.isConnected,
   };
+  if (includeCameraCols) {
+    row.snapshot_count = attempt.snapshotCount ?? 0;
+    row.camera_warning = attempt.cameraWarning ?? null;
+  }
+  return row;
 }
 
 export class SupabaseRepository implements ExamRepository {
   readonly mode = 'supabase' as const;
   private supabase: SupabaseClient;
   private initPromise: Promise<void> | null = null;
+  private snapshotBucketReady = false;
+  private examCameraColSupported: boolean | null = null;
+  private attemptCameraColSupported: boolean | null = null;
 
   constructor(supabase: SupabaseClient) {
     this.supabase = supabase;
+  }
+
+  private async ensureSnapshotBucket(): Promise<void> {
+    if (this.snapshotBucketReady) return;
+    const { data, error } = await this.supabase.storage.getBucket(SNAPSHOT_BUCKET);
+    if (!data || error) {
+      const { error: createErr } = await this.supabase.storage.createBucket(
+        SNAPSHOT_BUCKET,
+        { public: false },
+      );
+      if (createErr && !createErr.message?.toLowerCase().includes('already exists')) {
+        throw createErr;
+      }
+    }
+    this.snapshotBucketReady = true;
+  }
+
+  private async getSettingMetaMap<T>(settingId: string): Promise<Record<string, T>> {
+    try {
+      const { data } = await this.supabase
+        .from('exa_setting')
+        .select('login_subtitle')
+        .eq('id', settingId)
+        .maybeSingle();
+      const raw = (data as { login_subtitle?: string | null } | null)?.login_subtitle;
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, T>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async saveSettingMetaMap<T>(
+    settingId: string,
+    map: Record<string, T>,
+  ): Promise<void> {
+    await this.supabase.from('exa_setting').upsert({
+      id: settingId,
+      app_name: 'meta',
+      school_name: 'meta',
+      logo_data_url: '',
+      accent_color: '#1d4ed8',
+      block_tab_switch: true,
+      tab_switch_limit: 1,
+      login_subtitle: JSON.stringify(map),
+      updated_at: new Date().toISOString(),
+    });
   }
 
   private async ensureInitialized(): Promise<void> {
@@ -742,9 +1061,7 @@ export class SupabaseRepository implements ExamRepository {
       }
 
       if (seed.attempts.length > 0) {
-        await this.supabase
-          .from('exa_attempts')
-          .upsert(seed.attempts.map(attemptToRow));
+        await this.saveAttemptsBatch(seed.attempts);
       }
     }
   }
@@ -764,31 +1081,51 @@ export class SupabaseRepository implements ExamRepository {
       created_at: exam.createdAt,
     };
 
-    const { error: examErr } = await this.supabase.from('exa_exams').upsert({
+    const fullPayload = {
       ...basePayload,
+      camera_mode: exam.cameraMode || 'off',
       scheduled_start: exam.scheduledStart ?? null,
       scheduled_end: exam.scheduledEnd ?? null,
-    });
+    };
+
+    const { error: examErr } = await this.supabase
+      .from('exa_exams')
+      .upsert(fullPayload);
     if (examErr) {
-      const code = (examErr as { code?: string }).code || '';
-      const isMissingScheduleCol =
-        code === '42703' ||
-        code === 'PGRST204' ||
-        examErr.message?.includes('scheduled_start') ||
-        examErr.message?.includes('scheduled_end');
-      if (isMissingScheduleCol) {
-        if (exam.scheduledStart || exam.scheduledEnd) {
-          throw new Error(
-            'Kolom jadwal ujian (scheduled_start / scheduled_end) belum tersedia di tabel exa_exams. Jalankan ulang supabase/schema.sql di SQL Editor Supabase.',
-          );
+      if (isMissingColumnError(examErr, ['camera_mode'])) {
+        this.examCameraColSupported = false;
+        const { error: retryErr } = await this.supabase.from('exa_exams').upsert({
+          ...basePayload,
+          scheduled_start: exam.scheduledStart ?? null,
+          scheduled_end: exam.scheduledEnd ?? null,
+        });
+        if (retryErr) {
+          const isMissingSched = isMissingColumnError(retryErr, [
+            'scheduled_start',
+            'scheduled_end',
+          ]);
+          if (isMissingSched) {
+            if (exam.scheduledStart || exam.scheduledEnd) {
+              throw new Error(
+                'Kolom jadwal ujian (scheduled_start / scheduled_end) belum tersedia di tabel exa_exams. Jalankan ulang supabase/schema.sql di SQL Editor Supabase.',
+              );
+            }
+            const { error: fallbackErr } = await this.supabase
+              .from('exa_exams')
+              .upsert(basePayload);
+            if (fallbackErr) throw fallbackErr;
+          } else {
+            throw retryErr;
+          }
         }
-        const { error: fallbackErr } = await this.supabase
-          .from('exa_exams')
-          .upsert(basePayload);
-        if (fallbackErr) throw fallbackErr;
+        const modes = await this.getSettingMetaMap<ExamCameraMode>('exam_camera_modes');
+        modes[exam.id] = exam.cameraMode || 'off';
+        await this.saveSettingMetaMap('exam_camera_modes', modes);
       } else {
         throw examErr;
       }
+    } else {
+      this.examCameraColSupported = true;
     }
 
     const { error: delErr } = await this.supabase
@@ -1227,6 +1564,20 @@ export class SupabaseRepository implements ExamRepository {
     if (examsRes.error) throw examsRes.error;
     if (questionsRes.error) throw questionsRes.error;
 
+    const rows = (examsRes.data || []) as ExaExamRow[];
+    const hasNativeCameraCol =
+      rows.length === 0
+        ? this.examCameraColSupported !== false
+        : Object.prototype.hasOwnProperty.call(rows[0], 'camera_mode');
+    if (rows.length > 0) {
+      this.examCameraColSupported = hasNativeCameraCol;
+    }
+
+    const fallbackModes =
+      !hasNativeCameraCol
+        ? await this.getSettingMetaMap<ExamCameraMode>('exam_camera_modes')
+        : null;
+
     const qByExam = new Map<string, Question[]>();
     for (const row of (questionsRes.data || []) as ExaQuestionRow[]) {
       const list = qByExam.get(row.exam_id) || [];
@@ -1234,9 +1585,13 @@ export class SupabaseRepository implements ExamRepository {
       qByExam.set(row.exam_id, list);
     }
 
-    return ((examsRes.data || []) as ExaExamRow[]).map((row) =>
-      mapExamRow(row, qByExam.get(row.id) || []),
-    );
+    return rows.map((row) => {
+      const mapped = mapExamRow(row, qByExam.get(row.id) || []);
+      if (fallbackModes && fallbackModes[row.id]) {
+        mapped.cameraMode = fallbackModes[row.id];
+      }
+      return mapped;
+    });
   }
 
   async getExamById(examId: string): Promise<Exam | null> {
@@ -1258,10 +1613,25 @@ export class SupabaseRepository implements ExamRepository {
     if (questionsRes.error) throw questionsRes.error;
     if (!examRes.data) return null;
 
+    const row = examRes.data as ExaExamRow;
     const questions = ((questionsRes.data || []) as ExaQuestionRow[]).map(
       mapQuestionRow,
     );
-    return mapExamRow(examRes.data as ExaExamRow, questions);
+    const mapped = mapExamRow(row, questions);
+    const hasNativeCameraCol = Object.prototype.hasOwnProperty.call(
+      row,
+      'camera_mode',
+    );
+    this.examCameraColSupported = hasNativeCameraCol;
+    if (!hasNativeCameraCol) {
+      const fallbackModes = await this.getSettingMetaMap<ExamCameraMode>(
+        'exam_camera_modes',
+      );
+      if (fallbackModes[row.id]) {
+        mapped.cameraMode = fallbackModes[row.id];
+      }
+    }
+    return mapped;
   }
 
   async createExam(exam: Exam): Promise<Exam> {
@@ -1286,11 +1656,42 @@ export class SupabaseRepository implements ExamRepository {
 
   async deleteExam(examId: string): Promise<void> {
     await this.ensureInitialized();
+    await this.clearExamSnapshots(examId).catch(() => {});
     const { error } = await this.supabase
       .from('exa_exams')
       .delete()
       .eq('id', examId);
     if (error) throw error;
+    if (this.examCameraColSupported === false) {
+      const modes = await this.getSettingMetaMap<ExamCameraMode>(
+        'exam_camera_modes',
+      );
+      if (modes[examId]) {
+        delete modes[examId];
+        await this.saveSettingMetaMap('exam_camera_modes', modes);
+      }
+    }
+  }
+
+  private async mergeFallbackAttemptCameraStats(
+    attempts: StudentAttempt[],
+  ): Promise<StudentAttempt[]> {
+    if (this.attemptCameraColSupported !== false || attempts.length === 0) {
+      return attempts;
+    }
+    const stats = await this.getSettingMetaMap<{
+      snapshotCount?: number;
+      cameraWarning?: string | null;
+    }>('attempt_camera_stats');
+    return attempts.map((a) => {
+      const entry = stats[a.id];
+      if (!entry) return a;
+      return {
+        ...a,
+        snapshotCount: Number(entry.snapshotCount) || 0,
+        cameraWarning: entry.cameraWarning ?? null,
+      };
+    });
   }
 
   async listAttempts(filters?: {
@@ -1312,7 +1713,15 @@ export class SupabaseRepository implements ExamRepository {
 
     const { data, error } = await query;
     if (error) throw error;
-    return ((data || []) as ExaAttemptRow[]).map(mapAttemptRow);
+    const rows = (data || []) as ExaAttemptRow[];
+    if (rows.length > 0) {
+      this.attemptCameraColSupported = Object.prototype.hasOwnProperty.call(
+        rows[0],
+        'snapshot_count',
+      );
+    }
+    const mapped = rows.map(mapAttemptRow);
+    return this.mergeFallbackAttemptCameraStats(mapped);
   }
 
   async getAttemptById(attemptId: string): Promise<StudentAttempt | null> {
@@ -1324,7 +1733,16 @@ export class SupabaseRepository implements ExamRepository {
       .maybeSingle();
 
     if (error) throw error;
-    return data ? mapAttemptRow(data as ExaAttemptRow) : null;
+    if (!data) return null;
+    const row = data as ExaAttemptRow;
+    this.attemptCameraColSupported = Object.prototype.hasOwnProperty.call(
+      row,
+      'snapshot_count',
+    );
+    const [merged] = await this.mergeFallbackAttemptCameraStats([
+      mapAttemptRow(row),
+    ]);
+    return merged;
   }
 
   async findAttemptByExamAndParticipant(
@@ -1340,37 +1758,549 @@ export class SupabaseRepository implements ExamRepository {
       .ilike('participant_number', escapeIlikePattern(trimmed));
 
     if (error) throw error;
-    const match = ((data || []) as ExaAttemptRow[]).find(
+    const rows = (data || []) as ExaAttemptRow[];
+    if (rows.length > 0) {
+      this.attemptCameraColSupported = Object.prototype.hasOwnProperty.call(
+        rows[0],
+        'snapshot_count',
+      );
+    }
+    const match = rows.find(
       (r) => r.participant_number.toLowerCase() === trimmed.toLowerCase(),
     );
-    return match ? mapAttemptRow(match) : null;
+    if (!match) return null;
+    const [merged] = await this.mergeFallbackAttemptCameraStats([
+      mapAttemptRow(match),
+    ]);
+    return merged;
   }
 
   async saveAttempt(attempt: StudentAttempt): Promise<StudentAttempt> {
     await this.ensureInitialized();
+    const includeCols = this.attemptCameraColSupported !== false;
     const { error } = await this.supabase
       .from('exa_attempts')
-      .upsert(attemptToRow(attempt));
-    if (error) throw error;
+      .upsert(attemptToRow(attempt, includeCols));
+    if (error) {
+      if (
+        includeCols &&
+        isMissingColumnError(error, ['snapshot_count', 'camera_warning'])
+      ) {
+        this.attemptCameraColSupported = false;
+        const { error: retryErr } = await this.supabase
+          .from('exa_attempts')
+          .upsert(attemptToRow(attempt, false));
+        if (retryErr) throw retryErr;
+        if ((attempt.snapshotCount ?? 0) > 0 || attempt.cameraWarning) {
+          const stats = await this.getSettingMetaMap<{
+            snapshotCount?: number;
+            cameraWarning?: string | null;
+          }>('attempt_camera_stats');
+          stats[attempt.id] = {
+            snapshotCount: attempt.snapshotCount ?? 0,
+            cameraWarning: attempt.cameraWarning ?? null,
+          };
+          await this.saveSettingMetaMap('attempt_camera_stats', stats);
+        }
+        return attempt;
+      }
+      throw error;
+    }
+    if (includeCols) {
+      this.attemptCameraColSupported = true;
+    } else if (
+      this.attemptCameraColSupported === false &&
+      ((attempt.snapshotCount ?? 0) > 0 || attempt.cameraWarning !== undefined)
+    ) {
+      const stats = await this.getSettingMetaMap<{
+        snapshotCount?: number;
+        cameraWarning?: string | null;
+      }>('attempt_camera_stats');
+      stats[attempt.id] = {
+        snapshotCount: attempt.snapshotCount ?? 0,
+        cameraWarning: attempt.cameraWarning ?? null,
+      };
+      await this.saveSettingMetaMap('attempt_camera_stats', stats);
+    }
     return attempt;
+  }
+
+  async updateAttemptFields(
+    attemptId: string,
+    fields: Partial<StudentAttempt>,
+  ): Promise<StudentAttempt | null> {
+    await this.ensureInitialized();
+    const buildPayload = (includeCameraCols: boolean): Record<string, unknown> => {
+      const payload: Record<string, unknown> = {};
+      if (fields.answers !== undefined) payload.answers = fields.answers;
+      if (fields.doubtfulIds !== undefined) payload.doubtful_ids = fields.doubtfulIds;
+      if (fields.currentQuestionIndex !== undefined)
+        payload.current_question_index = fields.currentQuestionIndex;
+      if (fields.status !== undefined) payload.status = fields.status;
+      if (fields.tabSwitchCount !== undefined)
+        payload.tab_switch_count = fields.tabSwitchCount;
+      if (fields.isBlocked !== undefined) payload.is_blocked = fields.isBlocked;
+      if (fields.blockedAt !== undefined) payload.blocked_at = fields.blockedAt;
+      if (fields.lastActiveAt !== undefined) payload.last_active_at = fields.lastActiveAt;
+      if (fields.submittedAt !== undefined) payload.submitted_at = fields.submittedAt;
+      if (fields.earnedWeight !== undefined) payload.earned_weight = fields.earnedWeight;
+      if (fields.totalWeight !== undefined) payload.total_weight = fields.totalWeight;
+      if (fields.score !== undefined) payload.score = fields.score;
+      if (fields.correctCount !== undefined) payload.correct_count = fields.correctCount;
+      if (fields.totalQuestions !== undefined)
+        payload.total_questions = fields.totalQuestions;
+      if (fields.passed !== undefined) payload.passed = fields.passed;
+      if (fields.isConnected !== undefined) payload.is_connected = fields.isConnected;
+      if (includeCameraCols) {
+        if (fields.snapshotCount !== undefined)
+          payload.snapshot_count = fields.snapshotCount;
+        if (fields.cameraWarning !== undefined)
+          payload.camera_warning = fields.cameraWarning;
+      }
+      return payload;
+    };
+
+    const includeCols = this.attemptCameraColSupported !== false;
+    let payload = buildPayload(includeCols);
+    if (Object.keys(payload).length === 0) {
+      if (
+        !includeCols &&
+        (fields.snapshotCount !== undefined || fields.cameraWarning !== undefined)
+      ) {
+        const stats = await this.getSettingMetaMap<{
+          snapshotCount?: number;
+          cameraWarning?: string | null;
+        }>('attempt_camera_stats');
+        const prev = stats[attemptId] || {};
+        stats[attemptId] = {
+          snapshotCount:
+            fields.snapshotCount !== undefined
+              ? fields.snapshotCount
+              : prev.snapshotCount ?? 0,
+          cameraWarning:
+            fields.cameraWarning !== undefined
+              ? fields.cameraWarning
+              : prev.cameraWarning ?? null,
+        };
+        await this.saveSettingMetaMap('attempt_camera_stats', stats);
+      }
+      return this.getAttemptById(attemptId);
+    }
+
+    const { data, error } = await this.supabase
+      .from('exa_attempts')
+      .update(payload)
+      .eq('id', attemptId)
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      if (
+        includeCols &&
+        isMissingColumnError(error, ['snapshot_count', 'camera_warning'])
+      ) {
+        this.attemptCameraColSupported = false;
+        payload = buildPayload(false);
+        let rowData: ExaAttemptRow | null = null;
+        if (Object.keys(payload).length > 0) {
+          const { data: retryData, error: retryErr } = await this.supabase
+            .from('exa_attempts')
+            .update(payload)
+            .eq('id', attemptId)
+            .select('*')
+            .maybeSingle();
+          if (retryErr) throw retryErr;
+          if (!retryData) return null;
+          rowData = retryData as ExaAttemptRow;
+        } else {
+          const existing = await this.getAttemptById(attemptId);
+          if (!existing) return null;
+          if (fields.snapshotCount !== undefined || fields.cameraWarning !== undefined) {
+            const stats = await this.getSettingMetaMap<{
+              snapshotCount?: number;
+              cameraWarning?: string | null;
+            }>('attempt_camera_stats');
+            const prev = stats[attemptId] || {};
+            stats[attemptId] = {
+              snapshotCount:
+                fields.snapshotCount !== undefined
+                  ? fields.snapshotCount
+                  : prev.snapshotCount ?? 0,
+              cameraWarning:
+                fields.cameraWarning !== undefined
+                  ? fields.cameraWarning
+                  : prev.cameraWarning ?? null,
+            };
+            await this.saveSettingMetaMap('attempt_camera_stats', stats);
+            return {
+              ...existing,
+              snapshotCount: stats[attemptId].snapshotCount ?? 0,
+              cameraWarning: stats[attemptId].cameraWarning ?? null,
+            };
+          }
+          return existing;
+        }
+        if (fields.snapshotCount !== undefined || fields.cameraWarning !== undefined) {
+          const stats = await this.getSettingMetaMap<{
+            snapshotCount?: number;
+            cameraWarning?: string | null;
+          }>('attempt_camera_stats');
+          const prev = stats[attemptId] || {};
+          stats[attemptId] = {
+            snapshotCount:
+              fields.snapshotCount !== undefined
+                ? fields.snapshotCount
+                : prev.snapshotCount ?? 0,
+            cameraWarning:
+              fields.cameraWarning !== undefined
+                ? fields.cameraWarning
+                : prev.cameraWarning ?? null,
+          };
+          await this.saveSettingMetaMap('attempt_camera_stats', stats);
+        }
+        const [merged] = await this.mergeFallbackAttemptCameraStats([
+          mapAttemptRow(rowData),
+        ]);
+        return merged;
+      }
+      throw error;
+    }
+
+    if (!data) return null;
+    const row = data as ExaAttemptRow;
+    this.attemptCameraColSupported = Object.prototype.hasOwnProperty.call(
+      row,
+      'snapshot_count',
+    );
+    if (
+      this.attemptCameraColSupported === false &&
+      (fields.snapshotCount !== undefined || fields.cameraWarning !== undefined)
+    ) {
+      const stats = await this.getSettingMetaMap<{
+        snapshotCount?: number;
+        cameraWarning?: string | null;
+      }>('attempt_camera_stats');
+      const prev = stats[attemptId] || {};
+      stats[attemptId] = {
+        snapshotCount:
+          fields.snapshotCount !== undefined
+            ? fields.snapshotCount
+            : prev.snapshotCount ?? 0,
+        cameraWarning:
+          fields.cameraWarning !== undefined
+            ? fields.cameraWarning
+            : prev.cameraWarning ?? null,
+      };
+      await this.saveSettingMetaMap('attempt_camera_stats', stats);
+    }
+    const [merged] = await this.mergeFallbackAttemptCameraStats([mapAttemptRow(row)]);
+    return merged;
   }
 
   async saveAttemptsBatch(attempts: StudentAttempt[]): Promise<void> {
     if (attempts.length === 0) return;
     await this.ensureInitialized();
+    const includeCols = this.attemptCameraColSupported !== false;
     const { error } = await this.supabase
       .from('exa_attempts')
-      .upsert(attempts.map(attemptToRow));
-    if (error) throw error;
+      .upsert(attempts.map((a) => attemptToRow(a, includeCols)));
+    if (error) {
+      if (
+        includeCols &&
+        isMissingColumnError(error, ['snapshot_count', 'camera_warning'])
+      ) {
+        this.attemptCameraColSupported = false;
+        const { error: retryErr } = await this.supabase
+          .from('exa_attempts')
+          .upsert(attempts.map((a) => attemptToRow(a, false)));
+        if (retryErr) throw retryErr;
+        return;
+      }
+      throw error;
+    }
   }
 
   async deleteAttempt(attemptId: string): Promise<void> {
     await this.ensureInitialized();
+    const attempt = await this.getAttemptById(attemptId).catch(() => null);
+    if (attempt) {
+      await this.deleteAttemptSnapshotFiles(attempt.examId, attempt.id).catch(
+        () => {},
+      );
+    }
     const { error } = await this.supabase
       .from('exa_attempts')
       .delete()
       .eq('id', attemptId);
     if (error) throw error;
+    if (this.attemptCameraColSupported === false) {
+      const stats = await this.getSettingMetaMap<{
+        snapshotCount?: number;
+        cameraWarning?: string | null;
+      }>('attempt_camera_stats');
+      if (stats[attemptId]) {
+        delete stats[attemptId];
+        await this.saveSettingMetaMap('attempt_camera_stats', stats);
+      }
+    }
+  }
+
+  private async readSupabaseManifest(
+    attemptId: string,
+  ): Promise<StoredSnapshotMeta[]> {
+    try {
+      await this.ensureSnapshotBucket();
+      const { data, error } = await this.supabase.storage
+        .from(SNAPSHOT_BUCKET)
+        .download(`manifests/${attemptId}.json`);
+      if (error || !data) return [];
+      const text = await data.text();
+      const parsed = JSON.parse(text);
+      return Array.isArray(parsed) ? (parsed as StoredSnapshotMeta[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeSupabaseManifest(
+    attemptId: string,
+    items: StoredSnapshotMeta[],
+  ): Promise<void> {
+    await this.ensureSnapshotBucket();
+    const payload = Buffer.from(JSON.stringify(items), 'utf-8');
+    const { error } = await this.supabase.storage
+      .from(SNAPSHOT_BUCKET)
+      .upload(`manifests/${attemptId}.json`, payload, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    if (error) throw error;
+  }
+
+  private async deleteAttemptSnapshotFiles(
+    examId: string,
+    attemptId: string,
+  ): Promise<number> {
+    await this.ensureSnapshotBucket();
+    let removedCount = 0;
+    const prefix = `${examId}/${attemptId}`;
+    const { data: listed } = await this.supabase.storage
+      .from(SNAPSHOT_BUCKET)
+      .list(prefix, { limit: 1000 });
+    const paths = (listed || [])
+      .filter((f) => Boolean(f.name))
+      .map((f) => `${prefix}/${f.name}`);
+    if (paths.length > 0) {
+      await this.supabase.storage.from(SNAPSHOT_BUCKET).remove(paths);
+      removedCount += paths.length;
+    }
+    await this.supabase.storage
+      .from(SNAPSHOT_BUCKET)
+      .remove([`manifests/${attemptId}.json`]);
+    return removedCount;
+  }
+
+  async saveSnapshot(input: SaveSnapshotInput): Promise<AttemptSnapshot> {
+    await this.ensureInitialized();
+    await this.ensureSnapshotBucket();
+    const id = `snap-${crypto.randomUUID().slice(0, 12)}`;
+    let storagePath: string | null = null;
+
+    if (input.jpegBuffer && input.jpegBuffer.length > 0) {
+      storagePath = `${input.examId}/${input.attemptId}/${id}.jpg`;
+      const { error: uploadErr } = await this.supabase.storage
+        .from(SNAPSHOT_BUCKET)
+        .upload(storagePath, input.jpegBuffer, {
+          contentType: 'image/jpeg',
+          upsert: true,
+        });
+      if (uploadErr) throw uploadErr;
+    }
+
+    const row: ExaSnapshotRow = {
+      id,
+      attempt_id: input.attemptId,
+      exam_id: input.examId,
+      storage_path: storagePath,
+      trigger: input.trigger,
+      captured_at: input.capturedAt,
+      question_index: input.questionIndex,
+      is_dark: input.isDark,
+    };
+
+    const { error: insertErr } = await this.supabase
+      .from('exa_snapshots')
+      .insert(row);
+    if (insertErr) {
+      if (isMissingTableError(insertErr, 'exa_snapshots')) {
+        const existing = await this.readSupabaseManifest(input.attemptId);
+        existing.unshift({
+          id,
+          attemptId: input.attemptId,
+          examId: input.examId,
+          storagePath,
+          trigger: input.trigger,
+          capturedAt: input.capturedAt,
+          questionIndex: input.questionIndex,
+          isDark: input.isDark,
+        });
+        await this.writeSupabaseManifest(input.attemptId, existing);
+      } else {
+        throw insertErr;
+      }
+    }
+
+    return {
+      id,
+      attemptId: input.attemptId,
+      examId: input.examId,
+      trigger: input.trigger,
+      capturedAt: input.capturedAt,
+      questionIndex: input.questionIndex,
+      isDark: input.isDark,
+      hasImage: Boolean(storagePath),
+    };
+  }
+
+  async listAttemptSnapshots(attemptId: string): Promise<AttemptSnapshot[]> {
+    await this.ensureInitialized();
+    let records: StoredSnapshotMeta[] = [];
+
+    const { data, error } = await this.supabase
+      .from('exa_snapshots')
+      .select('*')
+      .eq('attempt_id', attemptId)
+      .order('captured_at', { ascending: false });
+
+    if (error) {
+      if (isMissingTableError(error, 'exa_snapshots')) {
+        records = await this.readSupabaseManifest(attemptId);
+      } else {
+        throw error;
+      }
+    } else {
+      records = ((data || []) as ExaSnapshotRow[]).map((r) => ({
+        id: r.id,
+        attemptId: r.attempt_id,
+        examId: r.exam_id,
+        storagePath: r.storage_path,
+        trigger: r.trigger,
+        capturedAt: r.captured_at,
+        questionIndex: Number(r.question_index) || 0,
+        isDark: Boolean(r.is_dark),
+      }));
+    }
+
+    records.sort(
+      (a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt),
+    );
+
+    const imagePaths = records
+      .map((r) => r.storagePath)
+      .filter((p): p is string => Boolean(p));
+
+    const signedUrlMap = new Map<string, string>();
+    if (imagePaths.length > 0) {
+      await this.ensureSnapshotBucket();
+      const { data: signedList } = await this.supabase.storage
+        .from(SNAPSHOT_BUCKET)
+        .createSignedUrls(imagePaths, 3600);
+      for (const item of signedList || []) {
+        if (item.path && item.signedUrl) {
+          signedUrlMap.set(item.path, item.signedUrl);
+        }
+      }
+    }
+
+    return records.map((r) => ({
+      id: r.id,
+      attemptId: r.attemptId,
+      examId: r.examId,
+      trigger: r.trigger,
+      capturedAt: r.capturedAt,
+      questionIndex: r.questionIndex,
+      isDark: r.isDark,
+      hasImage: Boolean(r.storagePath),
+      url: r.storagePath ? signedUrlMap.get(r.storagePath) : undefined,
+    }));
+  }
+
+  async getSnapshotImage(
+    attemptId: string,
+    snapshotId: string,
+  ): Promise<Buffer | null> {
+    await this.ensureInitialized();
+    let storagePath: string | null = null;
+    const { data, error } = await this.supabase
+      .from('exa_snapshots')
+      .select('storage_path')
+      .eq('id', snapshotId)
+      .eq('attempt_id', attemptId)
+      .maybeSingle();
+
+    if (error && isMissingTableError(error, 'exa_snapshots')) {
+      const manifest = await this.readSupabaseManifest(attemptId);
+      storagePath =
+        manifest.find((item) => item.id === snapshotId)?.storagePath ?? null;
+    } else if (!error && data) {
+      storagePath = (data as { storage_path?: string | null }).storage_path ?? null;
+    }
+
+    if (!storagePath) return null;
+    await this.ensureSnapshotBucket();
+    const { data: blob, error: dlErr } = await this.supabase.storage
+      .from(SNAPSHOT_BUCKET)
+      .download(storagePath);
+    if (dlErr || !blob) return null;
+    return Buffer.from(await blob.arrayBuffer());
+  }
+
+  async clearExamSnapshots(examId: string): Promise<{ deletedCount: number }> {
+    await this.ensureInitialized();
+    await this.ensureSnapshotBucket();
+    let deletedCount = 0;
+
+    const attempts = await this.listAttempts({ examId });
+    for (const att of attempts) {
+      const removed = await this.deleteAttemptSnapshotFiles(examId, att.id);
+      deletedCount += Math.max(removed, att.snapshotCount ?? 0);
+      if ((att.snapshotCount ?? 0) > 0 || att.cameraWarning) {
+        await this.saveAttempt({
+          ...att,
+          snapshotCount: 0,
+          cameraWarning: null,
+        });
+      }
+    }
+
+    // Also remove any orphaned storage objects directly under examId/
+    const { data: folders } = await this.supabase.storage
+      .from(SNAPSHOT_BUCKET)
+      .list(examId, { limit: 1000 });
+    for (const entry of folders || []) {
+      if (!entry.name) continue;
+      const subPrefix = `${examId}/${entry.name}`;
+      const { data: files } = await this.supabase.storage
+        .from(SNAPSHOT_BUCKET)
+        .list(subPrefix, { limit: 1000 });
+      const paths = (files || [])
+        .filter((f) => Boolean(f.name))
+        .map((f) => `${subPrefix}/${f.name}`);
+      if (paths.length > 0) {
+        await this.supabase.storage.from(SNAPSHOT_BUCKET).remove(paths);
+        deletedCount += paths.length;
+      }
+    }
+
+    const { error: delDbErr } = await this.supabase
+      .from('exa_snapshots')
+      .delete()
+      .eq('exam_id', examId);
+    if (delDbErr && !isMissingTableError(delDbErr, 'exa_snapshots')) {
+      throw delDbErr;
+    }
+
+    return { deletedCount };
   }
 }
 
@@ -1487,10 +2417,28 @@ export class SmartExamRepository implements ExamRepository {
   async saveAttempt(attempt: StudentAttempt) {
     return (await this.activeRepo()).saveAttempt(attempt);
   }
+  async updateAttemptFields(
+    attemptId: string,
+    fields: Partial<StudentAttempt>,
+  ) {
+    return (await this.activeRepo()).updateAttemptFields(attemptId, fields);
+  }
   async saveAttemptsBatch(attempts: StudentAttempt[]) {
     return (await this.activeRepo()).saveAttemptsBatch(attempts);
   }
   async deleteAttempt(attemptId: string) {
     return (await this.activeRepo()).deleteAttempt(attemptId);
+  }
+  async saveSnapshot(input: SaveSnapshotInput) {
+    return (await this.activeRepo()).saveSnapshot(input);
+  }
+  async listAttemptSnapshots(attemptId: string) {
+    return (await this.activeRepo()).listAttemptSnapshots(attemptId);
+  }
+  async getSnapshotImage(attemptId: string, snapshotId: string) {
+    return (await this.activeRepo()).getSnapshotImage(attemptId, snapshotId);
+  }
+  async clearExamSnapshots(examId: string) {
+    return (await this.activeRepo()).clearExamSnapshots(examId);
   }
 }

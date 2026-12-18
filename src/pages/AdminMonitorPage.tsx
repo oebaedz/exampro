@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   Clock,
   Eye,
@@ -23,16 +24,46 @@ import type { AdminOutletContext } from '../components/AdminLayout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PaginationBar from '../components/PaginationBar';
 import { api } from '../lib/api';
-import { compareClassNames, examMatchesClass } from '../lib/examUtils';
+import {
+  compareClassNames,
+  examMatchesClass,
+  formatAttemptDuration,
+} from '../lib/examUtils';
 import { sanitizeQuestionHtml } from '../lib/sanitizeHtml';
 import { useToast } from '../lib/toastContext';
 import type {
+  AttemptSnapshot,
   Exam,
   OptionKey,
   Question,
+  SnapshotTrigger,
   StudentAttempt,
   StudentParticipant,
 } from '../types/exam';
+
+function getSnapshotTriggerMeta(trigger: SnapshotTrigger): {
+  label: string;
+  alert: boolean;
+} {
+  switch (trigger) {
+    case 'start':
+      return { label: 'Awal Ujian', alert: false };
+    case 'interval':
+      return { label: 'Berkala', alert: false };
+    case 'submit':
+      return { label: 'Selesai Ujian', alert: false };
+    case 'tab_switch':
+      return { label: 'Pindah Tab', alert: true };
+    case 'split_screen':
+      return { label: 'Layar Belah', alert: true };
+    case 'camera_dark':
+      return { label: 'Kamera Gelap', alert: true };
+    case 'camera_lost':
+      return { label: 'Kamera Mati', alert: true };
+    default:
+      return { label: 'Snapshot', alert: false };
+  }
+}
 
 type MonitorViewMode = 'students' | 'questions';
 type StatusFilter = 'all' | 'in_progress' | 'blocked' | 'completed' | 'not_started';
@@ -89,12 +120,37 @@ export default function AdminMonitorPage() {
   const [forceSubmitTarget, setForceSubmitTarget] =
     useState<StudentAttempt | null>(null);
   const [forceSubmitting, setForceSubmitting] = useState(false);
+  const [unblockingIds, setUnblockingIds] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasInProgressAttempt = useMemo(
+    () => attempts.some((a) => a.status === 'in_progress'),
+    [attempts],
+  );
+
+  useEffect(() => {
+    if (!hasInProgressAttempt) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 10000);
+    return () => window.clearInterval(timer);
+  }, [hasInProgressAttempt]);
 
   // Live per-student question inspector modal (tracks ID so updates stream live)
   const [inspectorAttemptId, setInspectorAttemptId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'questions' | 'photos'>(
+    'questions',
+  );
   const [inspectorQuestionIdx, setInspectorQuestionIdx] = useState<number | null>(
     null,
   );
+  const [inspectorSnapshots, setInspectorSnapshots] = useState<
+    AttemptSnapshot[]
+  >([]);
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+  const [snapshotFilter, setSnapshotFilter] = useState<'all' | 'alerts'>('all');
+  const [previewSnapshot, setPreviewSnapshot] =
+    useState<AttemptSnapshot | null>(null);
 
   // Live per-question breakdown modal (tracks questionId so updates stream live)
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
@@ -392,13 +448,22 @@ export default function AdminMonitorPage() {
   }
 
   async function handleUnblock(attempt: StudentAttempt) {
+    if (unblockingIds[attempt.id]) return;
+    setUnblockingIds((prev) => ({ ...prev, [attempt.id]: true }));
     try {
       await api.unblockAttempt(attempt.id);
+      await refreshAll();
       toast.success(`Blokir sesi "${attempt.studentName}" berhasil dibuka.`);
     } catch (err: unknown) {
       toast.error(
         err instanceof Error ? err.message : 'Gagal membuka blokir sesi siswa.',
       );
+    } finally {
+      setUnblockingIds((prev) => {
+        const next = { ...prev };
+        delete next[attempt.id];
+        return next;
+      });
     }
   }
 
@@ -448,9 +513,28 @@ export default function AdminMonitorPage() {
     }
   }
 
-  function openStudentInspector(attempt: StudentAttempt) {
+  async function loadInspectorSnapshots(targetAttemptId: string) {
+    setLoadingSnapshots(true);
+    try {
+      const res = await api.getAttemptSnapshots(targetAttemptId);
+      setInspectorSnapshots(res.snapshots);
+    } catch {
+      setInspectorSnapshots([]);
+    } finally {
+      setLoadingSnapshots(false);
+    }
+  }
+
+  function openStudentInspector(
+    attempt: StudentAttempt,
+    initialTab: 'questions' | 'photos' = 'questions',
+  ) {
     setInspectorAttemptId(attempt.id);
+    setInspectorTab(initialTab);
     setInspectorQuestionIdx(null);
+    setSnapshotFilter('all');
+    setPreviewSnapshot(null);
+    void loadInspectorSnapshots(attempt.id);
   }
 
   function renderAttemptStatus(a: StudentAttempt) {
@@ -805,6 +889,7 @@ export default function AdminMonitorPage() {
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4">Progres &amp; Posisi Soal</th>
                       <th className="py-3 px-4 text-right">Tab</th>
+                      <th className="py-3 px-4">Kamera</th>
                       <th className="py-3 px-4 text-right">Nilai</th>
                       <th className="py-3 px-4 text-right">Aksi</th>
                     </tr>
@@ -846,6 +931,14 @@ export default function AdminMonitorPage() {
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             {renderAttemptStatus(a)}
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                              Durasi:{' '}
+                              {formatAttemptDuration(
+                                a.startedAt,
+                                a.submittedAt,
+                                nowMs,
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 min-w-[155px]">
                             <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums mb-1 gap-2">
@@ -886,6 +979,33 @@ export default function AdminMonitorPage() {
                               </span>
                             )}
                           </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-xs">
+                            {a.cameraWarning ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentInspector(a, 'photos')}
+                                className="inline-flex items-center gap-1 font-semibold text-red-700 hover:underline text-left"
+                                title="Lihat foto pengawasan"
+                              >
+                                <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {a.cameraWarning} ({a.snapshotCount ?? 0})
+                                </span>
+                              </button>
+                            ) : (a.snapshotCount ?? 0) > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentInspector(a, 'photos')}
+                                className="inline-flex items-center gap-1 font-mono text-slate-700 hover:text-app-accent tabular-nums"
+                                title="Buka foto pengawasan"
+                              >
+                                <Camera className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                                <span>{a.snapshotCount} foto</span>
+                              </button>
+                            ) : (
+                              <span className="font-mono text-slate-400">—</span>
+                            )}
+                          </td>
                           <td className="py-3 px-4 text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap">
                             {a.score !== null ? (
                               <span
@@ -912,11 +1032,26 @@ export default function AdminMonitorPage() {
                               {a.status === 'in_progress' && a.isBlocked && (
                                 <button
                                   type="button"
+                                  disabled={Boolean(unblockingIds[a.id])}
                                   onClick={() => void handleUnblock(a)}
-                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>Buka Blokir</span>
+                                  {unblockingIds[a.id] ? (
+                                    <RefreshCw
+                                      className="h-3.5 w-3.5 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Unlock
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <span>
+                                    {unblockingIds[a.id]
+                                      ? 'Membuka...'
+                                      : 'Buka Blokir'}
+                                  </span>
                                 </button>
                               )}
                               {a.status === 'in_progress' && (
@@ -1018,9 +1153,29 @@ export default function AdminMonitorPage() {
                           {a.status === 'in_progress'
                             ? `Aktif: Soal #${activeQuestionNumber}`
                             : `${pct}% selesai`}
+                          {' · '}
+                          {formatAttemptDuration(
+                            a.startedAt,
+                            a.submittedAt,
+                            nowMs,
+                          )}
                           {a.tabSwitchCount > 0 ? ` · Tab ${a.tabSwitchCount}x` : ''}
+                          {(a.snapshotCount ?? 0) > 0
+                            ? ` · ${a.snapshotCount} foto`
+                            : ''}
                         </span>
                       </div>
+
+                      {a.cameraWarning && (
+                        <button
+                          type="button"
+                          onClick={() => openStudentInspector(a, 'photos')}
+                          className="w-full flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 text-left"
+                        >
+                          <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Peringatan Kamera: {a.cameraWarning}</span>
+                        </button>
+                      )}
 
                       <div>
                         <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums mb-1">
@@ -1056,11 +1211,26 @@ export default function AdminMonitorPage() {
                         {a.status === 'in_progress' && a.isBlocked ? (
                           <button
                             type="button"
+                            disabled={Boolean(unblockingIds[a.id])}
                             onClick={() => void handleUnblock(a)}
-                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Buka Blokir</span>
+                            {unblockingIds[a.id] ? (
+                              <RefreshCw
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Unlock
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {unblockingIds[a.id]
+                                ? 'Membuka...'
+                                : 'Buka Blokir'}
+                            </span>
                           </button>
                         ) : a.status === 'in_progress' ? (
                           <button
@@ -1391,6 +1561,57 @@ export default function AdminMonitorPage() {
                     Terjawab: {Object.keys(inspectorAttempt.answers || {}).length}/
                     {inspectorAttempt.totalQuestions}
                   </span>
+                  <span className="font-mono text-slate-600 tabular-nums">
+                    Durasi:{' '}
+                    {formatAttemptDuration(
+                      inspectorAttempt.startedAt,
+                      inspectorAttempt.submittedAt,
+                      nowMs,
+                    )}
+                  </span>
+                  {inspectorAttempt.cameraWarning && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-red-700">
+                      <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                      {inspectorAttempt.cameraWarning}
+                    </span>
+                  )}
+                </div>
+
+                {/* Modal Tabs */}
+                <div className="mt-3 inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('questions')}
+                    className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                      inspectorTab === 'questions'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Peta &amp; Jawaban Soal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectorTab('photos');
+                      void loadInspectorSnapshots(inspectorAttempt.id);
+                    }}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition-colors tabular-nums ${
+                      inspectorTab === 'photos'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      Foto Pengawasan (
+                      {Math.max(
+                        inspectorSnapshots.length,
+                        inspectorAttempt.snapshotCount ?? 0,
+                      )}
+                      )
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -1415,14 +1636,176 @@ export default function AdminMonitorPage() {
                     </span>
                     <button
                       type="button"
+                      disabled={Boolean(unblockingIds[inspectorAttempt.id])}
                       onClick={() => void handleUnblock(inspectorAttempt)}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 shrink-0"
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                     >
-                      <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Buka Blokir Sekarang</span>
+                      {unblockingIds[inspectorAttempt.id] ? (
+                        <RefreshCw
+                          className="h-3.5 w-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {unblockingIds[inspectorAttempt.id]
+                          ? 'Membuka Blokir...'
+                          : 'Buka Blokir Sekarang'}
+                      </span>
                     </button>
                   </div>
                 )}
+
+              {inspectorTab === 'photos' ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setSnapshotFilter('all')}
+                        className={`min-h-[32px] rounded-md px-3 py-1 text-xs font-semibold ${
+                          snapshotFilter === 'all'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Semua ({inspectorSnapshots.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSnapshotFilter('alerts')}
+                        className={`min-h-[32px] rounded-md px-3 py-1 text-xs font-semibold ${
+                          snapshotFilter === 'alerts'
+                            ? 'bg-white text-red-700 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Peringatan Saja
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={loadingSnapshots}
+                      onClick={() =>
+                        void loadInspectorSnapshots(inspectorAttempt.id)
+                      }
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${loadingSnapshots ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>Muat Ulang Foto</span>
+                    </button>
+                  </div>
+
+                  {loadingSnapshots && inspectorSnapshots.length === 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 animate-pulse">
+                      {[1, 2, 3].map((idx) => (
+                        <div
+                          key={idx}
+                          className="aspect-4/3 rounded-xl bg-slate-100"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    (() => {
+                      const visibleSnapshots = inspectorSnapshots.filter((s) =>
+                        snapshotFilter === 'alerts'
+                          ? getSnapshotTriggerMeta(s.trigger).alert || s.isDark
+                          : true,
+                      );
+                      if (visibleSnapshots.length === 0) {
+                        return (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center space-y-1.5">
+                            <Camera
+                              className="mx-auto h-7 w-7 text-slate-300"
+                              aria-hidden="true"
+                            />
+                            <p className="text-sm font-semibold text-slate-800">
+                              Belum ada foto pengawasan
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              Snapshot akan muncul otomatis apabila mode kamera
+                              diaktifkan pada paket ujian ini.
+                            </p>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                          {visibleSnapshots.map((snap) => {
+                            const meta = getSnapshotTriggerMeta(snap.trigger);
+                            const isAlert = meta.alert || snap.isDark;
+                            return (
+                              <div
+                                key={snap.id}
+                                className={`overflow-hidden rounded-xl border bg-white ${
+                                  isAlert
+                                    ? 'border-red-300 bg-red-50/40'
+                                    : 'border-slate-200'
+                                }`}
+                              >
+                                {snap.hasImage && snap.url ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewSnapshot(snap)}
+                                    className="block w-full aspect-4/3 bg-slate-900 overflow-hidden focus:outline-none"
+                                  >
+                                    <img
+                                      src={snap.url}
+                                      alt={`Snapshot ${meta.label}`}
+                                      loading="lazy"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <div className="flex aspect-4/3 items-center justify-center bg-slate-100 text-slate-400">
+                                    <div className="text-center px-2">
+                                      <Camera className="mx-auto h-5 w-5 mb-1" />
+                                      <span className="text-[11px] font-medium">
+                                        Kamera Nonaktif
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="p-2.5 space-y-0.5 text-xs">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span
+                                      className={`font-semibold truncate ${
+                                        isAlert ? 'text-red-700' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                                      Soal #{snap.questionIndex + 1}
+                                    </span>
+                                  </div>
+                                  <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                    {new Date(snap.capturedAt).toLocaleTimeString(
+                                      'id-ID',
+                                      {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        second: '2-digit',
+                                      },
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              ) : (
+                <>
 
               {/* Question Number Matrix */}
               {inspectorQuestions.length === 0 ? (
@@ -1596,7 +1979,49 @@ export default function AdminMonitorPage() {
                     })()}
                 </>
               )}
+                </>
+              )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox Preview for Snapshot */}
+      {previewSnapshot && previewSnapshot.url && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewSnapshot(null)}
+          className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/85 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-lg w-full rounded-2xl border border-slate-700 bg-slate-900 p-4 space-y-3 text-white"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="font-semibold">
+                  {getSnapshotTriggerMeta(previewSnapshot.trigger).label} · Soal #
+                  {previewSnapshot.questionIndex + 1}
+                </p>
+                <p className="font-mono text-slate-400">
+                  {new Date(previewSnapshot.capturedAt).toLocaleString('id-ID')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewSnapshot(null)}
+                aria-label="Tutup pratinjau foto"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={previewSnapshot.url}
+              alt="Pratinjau foto pengawasan"
+              className="w-full rounded-xl bg-black object-contain max-h-[70vh]"
+            />
           </div>
         </div>
       )}

@@ -1,10 +1,12 @@
 import type {
   AppSettings,
   AttemptResultDetail,
+  AttemptSnapshot,
   Exam,
   OptionKey,
   PublicScheduleItem,
   Question,
+  SnapshotTrigger,
   StudentAttempt,
   StudentParticipant,
 } from '../types/exam';
@@ -246,10 +248,11 @@ export const api = {
   },
 
   reportTabSwitch(attemptId: string) {
-    return requestJson<{ attempt: StudentAttempt }>(
-      `/api/attempts/${attemptId}/tab-switch`,
-      { method: 'POST' },
-    );
+    return requestJson<{
+      attempt: StudentAttempt;
+      blockTabSwitch?: boolean;
+      tabSwitchLimit?: number;
+    }>(`/api/attempts/${attemptId}/tab-switch`, { method: 'POST' });
   },
 
   unblockAttempt(attemptId: string) {
@@ -320,6 +323,40 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ examId }),
       },
+      true,
+    );
+  },
+
+  uploadAttemptSnapshot(
+    attemptId: string,
+    payload: {
+      imageDataUrl?: string;
+      trigger: SnapshotTrigger;
+      questionIndex: number;
+      isDark?: boolean;
+    },
+  ) {
+    return requestJson<{ snapshot: AttemptSnapshot; attempt: StudentAttempt }>(
+      `/api/attempts/${attemptId}/snapshots`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  getAttemptSnapshots(attemptId: string) {
+    return requestJson<{ snapshots: AttemptSnapshot[] }>(
+      `/api/attempts/${attemptId}/snapshots`,
+      {},
+      true,
+    );
+  },
+
+  clearExamSnapshots(examId: string) {
+    return requestJson<{ ok: boolean; deletedCount: number }>(
+      `/api/exams/${examId}/snapshots`,
+      { method: 'DELETE' },
       true,
     );
   },

@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   BookOpen,
   CalendarClock,
+  Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -50,7 +51,13 @@ import {
   parseWordQuestionsFromFile,
   type ParsedWordResult,
 } from '../lib/wordTemplate';
-import type { Exam, ExamStatus, OptionKey, Question } from '../types/exam';
+import type {
+  Exam,
+  ExamCameraMode,
+  ExamStatus,
+  OptionKey,
+  Question,
+} from '../types/exam';
 
 const SAMPLE_PACKAGE_TSV = `Judul Ujian\tMata Pelajaran\tKelas\tDurasi\tJml Soal\tNilai Maks\tKKM\tStatus\tJadwal Mulai\tJadwal Selesai
 PTS Bahasa Indonesia Kelas 8\tBahasa Indonesia\t8A, 8B\t60\t40\t100\t75\tactive\t2026-12-15 08:00\t2026-12-15 10:00
@@ -197,6 +204,7 @@ export default function AdminQuestionsPage() {
   const [newMaxScore, setNewMaxScore] = useState(100);
   const [newPassing, setNewPassing] = useState(75);
   const [newShuffle, setNewShuffle] = useState(false);
+  const [newCameraMode, setNewCameraMode] = useState<ExamCameraMode>('off');
   const [newScheduledStart, setNewScheduledStart] = useState('');
   const [newScheduledEnd, setNewScheduledEnd] = useState('');
   const [creatingExam, setCreatingExam] = useState(false);
@@ -219,9 +227,13 @@ export default function AdminQuestionsPage() {
   const [editPassing, setEditPassing] = useState(75);
   const [editClass, setEditClass] = useState('');
   const [editShuffle, setEditShuffle] = useState(false);
+  const [editCameraMode, setEditCameraMode] = useState<ExamCameraMode>('off');
   const [editScheduledStart, setEditScheduledStart] = useState('');
   const [editScheduledEnd, setEditScheduledEnd] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [showClearSnapshotsConfirm, setShowClearSnapshotsConfirm] =
+    useState(false);
+  const [clearingSnapshots, setClearingSnapshots] = useState(false);
   const [updatingStatusIds, setUpdatingStatusIds] = useState<
     Record<string, boolean>
   >({});
@@ -296,6 +308,7 @@ export default function AdminQuestionsPage() {
     setEditPassing(selectedExam.passingScore);
     setEditClass(selectedExam.className);
     setEditShuffle(selectedExam.shuffleQuestions);
+    setEditCameraMode(selectedExam.cameraMode || 'off');
     setEditScheduledStart(toDateTimeLocalInput(selectedExam.scheduledStart));
     setEditScheduledEnd(toDateTimeLocalInput(selectedExam.scheduledEnd));
   }, [selectedExam]);
@@ -511,6 +524,7 @@ export default function AdminQuestionsPage() {
         maxScore: Math.max(1, Number(newMaxScore) || 100),
         passingScore: Number(newPassing) || 75,
         shuffleQuestions: newShuffle,
+        cameraMode: newCameraMode,
         scheduledStart,
         scheduledEnd,
         status: 'active',
@@ -519,6 +533,7 @@ export default function AdminQuestionsPage() {
       setShowNewExamModal(false);
       setNewTitle('');
       setNewSubject('');
+      setNewCameraMode('off');
       setNewScheduledStart('');
       setNewScheduledEnd('');
       openExamWorkspace(res.exam, 'bank');
@@ -591,12 +606,13 @@ export default function AdminQuestionsPage() {
         maxScore: Math.max(1, Number(editMaxScore) || 100),
         passingScore: Number(editPassing) || 75,
         shuffleQuestions: editShuffle,
+        cameraMode: editCameraMode,
         scheduledStart,
         scheduledEnd,
       });
       await refreshAll();
       toast.success(
-        'Pengaturan paket, jadwal, skala nilai, dan durasi berhasil disimpan.',
+        'Pengaturan paket, kamera pengawas, jadwal, dan durasi berhasil disimpan.',
       );
     } catch (err: unknown) {
       toast.error(
@@ -604,6 +620,30 @@ export default function AdminQuestionsPage() {
       );
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function confirmClearSnapshots() {
+    if (!selectedExam) return;
+    setClearingSnapshots(true);
+    try {
+      const res = await api.clearExamSnapshots(selectedExam.id);
+      setShowClearSnapshotsConfirm(false);
+      await refreshAll();
+      toast.success(
+        res.deletedCount > 0
+          ? `${res.deletedCount} foto pengawasan pada paket "${selectedExam.title}" telah dibersihkan.`
+          : 'Tidak ada foto pengawasan tersimpan untuk paket ini.',
+      );
+    } catch (err: unknown) {
+      setShowClearSnapshotsConfirm(false);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membersihkan foto pengawasan.',
+      );
+    } finally {
+      setClearingSnapshots(false);
     }
   }
 
@@ -1197,6 +1237,11 @@ export default function AdminQuestionsPage() {
                               <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                                 {exam.subject} · KKM {exam.passingScore} · Maks{' '}
                                 {exam.maxScore}
+                                {exam.cameraMode && exam.cameraMode !== 'off'
+                                  ? exam.cameraMode === 'required'
+                                    ? ' · Kamera Wajib'
+                                    : ' · Kamera Opsional'
+                                  : ''}
                               </p>
                             </td>
 
@@ -1387,6 +1432,16 @@ export default function AdminQuestionsPage() {
                             <span>{exam.durationMinutes} menit</span>
                             <span aria-hidden="true">·</span>
                             <span>KKM {exam.passingScore}</span>
+                            {exam.cameraMode && exam.cameraMode !== 'off' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-medium text-slate-700">
+                                  {exam.cameraMode === 'required'
+                                    ? 'Kamera Wajib'
+                                    : 'Kamera Opsional'}
+                                </span>
+                              </>
+                            )}
                           </div>
 
                           {hasSchedule && (
@@ -1670,6 +1725,17 @@ export default function AdminQuestionsPage() {
                     KKM {selectedExam.passingScore} / Maks{' '}
                     {selectedExam.maxScore}
                   </span>
+                  {selectedExam.cameraMode &&
+                    selectedExam.cameraMode !== 'off' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-slate-800">
+                          {selectedExam.cameraMode === 'required'
+                            ? 'Kamera Wajib'
+                            : 'Kamera Opsional'}
+                        </span>
+                      </>
+                    )}
                 </div>
 
                 {(selectedExam.scheduledStart || selectedExam.scheduledEnd) &&
@@ -2578,6 +2644,76 @@ export default function AdminQuestionsPage() {
                     dipilih acak)
                   </span>
                 </label>
+
+                {/* Camera Snapshot Proctoring Section */}
+                <div className="border-t border-slate-200 pt-5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                        <Camera
+                          className="h-4 w-4 text-slate-500"
+                          aria-hidden="true"
+                        />
+                        <span>Kamera Pengawas (Snapshot HP)</span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Izin kamera hanya diminta di awal. Selama ujian berjalan,
+                        tidak ada preview maupun indikator kamera di layar siswa.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowClearSnapshotsConfirm(true)}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Bersihkan Foto Paket</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        {
+                          value: 'off',
+                          title: 'Nonaktif',
+                          desc: 'Kamera perangkat siswa tidak digunakan.',
+                        },
+                        {
+                          value: 'optional',
+                          title: 'Opsional',
+                          desc: 'Meminta izin kamera; tetap boleh ujian jika ditolak dan mencatat peringatan ke pengawas.',
+                        },
+                        {
+                          value: 'required',
+                          title: 'Wajib Izin Kamera',
+                          desc: 'Peserta wajib mengizinkan kamera sebelum soal terbuka. Pengambilan foto berjalan senyap.',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = editCameraMode === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setEditCameraMode(opt.value)}
+                          className={`rounded-xl border p-3.5 text-left transition-colors ${
+                            active
+                              ? 'border-app-accent bg-slate-50 ring-1 ring-app-accent'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <p className="text-xs font-bold text-slate-900">
+                            {opt.title}
+                          </p>
+                          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                            {opt.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </form>
             )}
           </div>
@@ -2743,15 +2879,39 @@ export default function AdminQuestionsPage() {
               </p>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={newShuffle}
-                onChange={(e) => setNewShuffle(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              <span>Acak urutan soal untuk setiap siswa</span>
-            </label>
+            <div className="space-y-3 border-t border-slate-100 pt-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Kamera Pengawas (Snapshot HP)
+                </label>
+                <select
+                  aria-label="Mode kamera pengawas"
+                  value={newCameraMode}
+                  onChange={(e) =>
+                    setNewCameraMode(e.target.value as ExamCameraMode)
+                  }
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900"
+                >
+                  <option value="off">Nonaktif (Tanpa Kamera)</option>
+                  <option value="optional">
+                    Opsional (Catat peringatan ke pengawas jika ditolak)
+                  </option>
+                  <option value="required">
+                    Wajib Izin Kamera di Awal Sesi
+                  </option>
+                </select>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={newShuffle}
+                  onChange={(e) => setNewShuffle(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Acak urutan soal untuk setiap siswa</span>
+              </label>
+            </div>
 
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
               <button
@@ -3256,6 +3416,20 @@ export default function AdminQuestionsPage() {
         busy={deletingItem}
         onCancel={() => setQuestionDeleteTarget(null)}
         onConfirm={() => void confirmDeleteQuestion()}
+      />
+      {/* Confirm Clear Exam Snapshots */}
+      <ConfirmDialog
+        open={showClearSnapshotsConfirm}
+        title="Bersihkan Foto Pengawasan?"
+        description={
+          selectedExam
+            ? `Seluruh foto snapshot kamera pengawas pada paket "${selectedExam.title}" akan dihapus permanen untuk menghemat kuota penyimpanan. Nilai dan jawaban siswa tidak akan terpengaruh.`
+            : ''
+        }
+        confirmLabel="Ya, Bersihkan Foto"
+        busy={clearingSnapshots}
+        onCancel={() => setShowClearSnapshotsConfirm(false)}
+        onConfirm={() => void confirmClearSnapshots()}
       />
     </div>
   );
