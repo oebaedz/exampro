@@ -11,20 +11,25 @@ import {
   BookOpen,
   CalendarClock,
   Camera,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ClipboardPaste,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   Loader2,
   Pencil,
   Plus,
   Save,
   Search,
   Settings2,
+  Table2,
   Trash2,
   Upload,
   X,
@@ -83,6 +88,16 @@ function extractRichMediaBlocks(rawHtml: string): string {
     }
   }
   return blocks.join('\n');
+}
+
+function questionHasImage(q: Question): boolean {
+  if (/<img\b/i.test(q.promptHtml || '')) return true;
+  return q.options.some((o) => /<img\b/i.test(o.html || ''));
+}
+
+function questionHasTable(q: Question): boolean {
+  if (/<table\b/i.test(q.promptHtml || '')) return true;
+  return q.options.some((o) => /<table\b/i.test(o.html || ''));
 }
 
 function escapePlainTextToHtml(text: string): string {
@@ -190,9 +205,18 @@ export default function AdminQuestionsPage() {
   // Question bank search, filter & pagination inside selected package
   const [qSearch, setQSearch] = useState('');
   const [qKeyFilter, setQKeyFilter] = useState<'all' | OptionKey>('all');
+  const [qMediaFilter, setQMediaFilter] = useState<
+    'all' | 'with_image' | 'with_table'
+  >('all');
   const [qPage, setQPage] = useState(1);
   const [qPageSize, setQPageSize] = useState<number>(20);
   const [showWordFormatGuide, setShowWordFormatGuide] = useState(false);
+
+  // Question bank preview modal & image lightbox
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [previewShowKey, setPreviewShowKey] = useState(true);
+  const [zoomImageSrc, setZoomImageSrc] = useState<string | null>(null);
 
   // Create new exam modal state
   const [showNewExamModal, setShowNewExamModal] = useState(false);
@@ -437,6 +461,12 @@ export default function AdminQuestionsPage() {
         if (qKeyFilter !== 'all' && question.correctOption !== qKeyFilter) {
           return false;
         }
+        if (qMediaFilter === 'with_image' && !questionHasImage(question)) {
+          return false;
+        }
+        if (qMediaFilter === 'with_table' && !questionHasTable(question)) {
+          return false;
+        }
         if (query) {
           const optsText = question.options.map((o) => o.text).join(' ');
           const haystack =
@@ -445,7 +475,18 @@ export default function AdminQuestionsPage() {
         }
         return true;
       });
-  }, [selectedExam, qSearch, qKeyFilter]);
+  }, [selectedExam, qSearch, qKeyFilter, qMediaFilter]);
+
+  const qMediaCounts = useMemo(() => {
+    const list = selectedExam?.questions || [];
+    let images = 0;
+    let tables = 0;
+    for (const q of list) {
+      if (questionHasImage(q)) images += 1;
+      if (questionHasTable(q)) tables += 1;
+    }
+    return { images, tables };
+  }, [selectedExam]);
 
   const qTotalPages =
     qPageSize <= 0
@@ -462,7 +503,49 @@ export default function AdminQuestionsPage() {
 
   useEffect(() => {
     setQPage(1);
-  }, [selectedExamId, qSearch, qKeyFilter, qPageSize]);
+  }, [selectedExamId, qSearch, qKeyFilter, qMediaFilter, qPageSize]);
+
+  // Close preview/lightbox on Escape and navigate questions with arrows
+  useEffect(() => {
+    if (!previewOpen && !zoomImageSrc) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (zoomImageSrc) {
+          setZoomImageSrc(null);
+        } else {
+          setPreviewOpen(false);
+        }
+      } else if (previewOpen && !zoomImageSrc && selectedExam) {
+        if (ev.key === 'ArrowRight') {
+          setPreviewIdx((idx) =>
+            Math.min(selectedExam.questions.length - 1, idx + 1),
+          );
+        } else if (ev.key === 'ArrowLeft') {
+          setPreviewIdx((idx) => Math.max(0, idx - 1));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewOpen, zoomImageSrc, selectedExam]);
+
+  function openPreviewAt(index = 0) {
+    if (!selectedExam || selectedExam.questions.length === 0) return;
+    const clamped = Math.max(
+      0,
+      Math.min(index, selectedExam.questions.length - 1),
+    );
+    setPreviewIdx(clamped);
+    setPreviewOpen(true);
+  }
+
+  function handleRichContentClick(e: React.MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement | null;
+    if (target && target.tagName === 'IMG') {
+      const src = (target as HTMLImageElement).currentSrc || target.getAttribute('src');
+      if (src) setZoomImageSrc(src);
+    }
+  }
 
   const hasActivePackageFilters =
     pkgSearch.trim() !== '' ||
@@ -1871,16 +1954,48 @@ export default function AdminQuestionsPage() {
                       <option value="C">Kunci C</option>
                       <option value="D">Kunci D</option>
                     </select>
+
+                    <select
+                      aria-label="Filter media soal"
+                      value={qMediaFilter}
+                      onChange={(e) =>
+                        setQMediaFilter(
+                          e.target.value as 'all' | 'with_image' | 'with_table',
+                        )
+                      }
+                      className="min-h-[40px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                    >
+                      <option value="all">Semua Media</option>
+                      <option value="with_image">
+                        Ada Gambar ({qMediaCounts.images})
+                      </option>
+                      <option value="with_table">
+                        Ada Tabel ({qMediaCounts.tables})
+                      </option>
+                    </select>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowAddQuestionModal(true)}
-                    className="inline-flex min-h-[42px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Tambah Soal Manual</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {selectedExam.questions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openPreviewAt(0)}
+                        className="inline-flex min-h-[42px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Preview Soal</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAddQuestionModal(true)}
+                      className="inline-flex min-h-[42px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-app-accent px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Tambah Soal Manual</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Question List / Empty States */}
@@ -1940,6 +2055,7 @@ export default function AdminQuestionsPage() {
                       onClick={() => {
                         setQSearch('');
                         setQKeyFilter('all');
+                        setQMediaFilter('all');
                       }}
                       className="text-xs font-semibold text-app-accent hover:underline"
                     >
@@ -1953,18 +2069,49 @@ export default function AdminQuestionsPage() {
                         const safeHtml = q.promptHtml
                           ? sanitizeQuestionHtml(q.promptHtml)
                           : '';
+                        const hasImg = questionHasImage(q);
+                        const hasTbl = questionHasTable(q);
                         return (
                           <div key={q.id} className="p-4 sm:px-6 sm:py-5">
                             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                               <div className="min-w-0 flex-1 text-sm text-slate-900">
                                 <div className="flex items-start gap-2.5">
-                                  <span className="font-mono text-xs font-bold text-slate-500 pt-0.5 tabular-nums shrink-0">
-                                    #{String(idx + 1).padStart(2, '0')}
-                                  </span>
+                                  <div className="flex flex-col items-start gap-1 shrink-0 pt-0.5">
+                                    <span className="font-mono text-xs font-bold text-slate-500 tabular-nums">
+                                      #{String(idx + 1).padStart(2, '0')}
+                                    </span>
+                                    {(hasImg || hasTbl) && (
+                                      <div className="flex flex-col gap-0.5 text-[10px] font-medium text-slate-500">
+                                        {hasImg && (
+                                          <span
+                                            className="inline-flex items-center gap-0.5"
+                                            title="Soal memuat gambar"
+                                          >
+                                            <ImageIcon
+                                              className="h-3 w-3 text-app-accent"
+                                              aria-hidden="true"
+                                            />
+                                          </span>
+                                        )}
+                                        {hasTbl && (
+                                          <span
+                                            className="inline-flex items-center gap-0.5"
+                                            title="Soal memuat tabel"
+                                          >
+                                            <Table2
+                                              className="h-3 w-3 text-slate-500"
+                                              aria-hidden="true"
+                                            />
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                   <div className="min-w-0 flex-1">
                                     {safeHtml ? (
                                       <div
-                                        className="rich-content overflow-x-auto leading-relaxed"
+                                        onClick={handleRichContentClick}
+                                        className="rich-content overflow-x-auto leading-relaxed [&_img]:cursor-zoom-in"
                                         dangerouslySetInnerHTML={{
                                           __html: safeHtml,
                                         }}
@@ -1988,6 +2135,15 @@ export default function AdminQuestionsPage() {
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
+                                    onClick={() => openPreviewAt(idx)}
+                                    aria-label={`Preview soal ${idx + 1}`}
+                                    title="Preview tampilan peserta"
+                                    className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-app-accent"
+                                  >
+                                    <Eye className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => openEditQuestion(q)}
                                     aria-label={`Edit soal ${idx + 1}`}
                                     title="Edit soal"
@@ -2008,24 +2164,39 @@ export default function AdminQuestionsPage() {
                               </div>
                             </div>
 
-                            <div className="mt-3 sm:pl-7 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                            <div className="mt-3 sm:pl-9 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs text-slate-600">
                               {q.options.map((o) => {
                                 const isKey = o.key === q.correctOption;
+                                const safeOptHtml = o.html
+                                  ? sanitizeQuestionHtml(o.html)
+                                  : '';
                                 return (
                                   <div
                                     key={o.key}
-                                    className={`rounded-md px-2 py-1 ${
+                                    className={`flex items-start gap-1.5 rounded-md px-2.5 py-1.5 ${
                                       isKey
                                         ? 'bg-emerald-50 font-semibold text-emerald-900'
-                                        : 'text-slate-700'
+                                        : 'bg-slate-50/60 text-slate-700'
                                     }`}
                                   >
-                                    <span className="font-mono mr-1.5">
+                                    <span className="font-mono shrink-0">
                                       {o.key}.
                                     </span>
-                                    <span>{o.text}</span>
+                                    <div className="min-w-0 flex-1">
+                                      {safeOptHtml ? (
+                                        <div
+                                          onClick={handleRichContentClick}
+                                          className="rich-content overflow-x-auto [&_img]:max-h-40 [&_img]:my-1.5 [&_img]:cursor-zoom-in"
+                                          dangerouslySetInnerHTML={{
+                                            __html: safeOptHtml,
+                                          }}
+                                        />
+                                      ) : (
+                                        <span>{o.text}</span>
+                                      )}
+                                    </div>
                                     {isKey && (
-                                      <span className="ml-1.5 text-[11px] text-emerald-700">
+                                      <span className="shrink-0 text-[11px] text-emerald-700">
                                         (Kunci)
                                       </span>
                                     )}
@@ -2313,21 +2484,38 @@ export default function AdminQuestionsPage() {
                             </span>
                           </div>
                           <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-600">
-                            {q.options.map((opt) => (
-                              <div
-                                key={opt.key}
-                                className={
-                                  opt.key === q.correctOption
-                                    ? 'font-semibold text-emerald-800'
-                                    : ''
-                                }
-                              >
-                                <span className="font-mono mr-1">
-                                  {opt.key}.
-                                </span>
-                                {opt.text}
-                              </div>
-                            ))}
+                            {q.options.map((opt) => {
+                              const safeOptHtml = opt.html
+                                ? sanitizeQuestionHtml(opt.html)
+                                : '';
+                              return (
+                                <div
+                                  key={opt.key}
+                                  className={`flex items-start gap-1 ${
+                                    opt.key === q.correctOption
+                                      ? 'font-semibold text-emerald-800'
+                                      : ''
+                                  }`}
+                                >
+                                  <span className="font-mono shrink-0">
+                                    {opt.key}.
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    {safeOptHtml ? (
+                                      <div
+                                        onClick={handleRichContentClick}
+                                        className="rich-content overflow-x-auto [&_img]:max-h-36 [&_img]:my-1 [&_img]:cursor-zoom-in"
+                                        dangerouslySetInnerHTML={{
+                                          __html: safeOptHtml,
+                                        }}
+                                      />
+                                    ) : (
+                                      <span>{opt.text}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -3431,6 +3619,265 @@ export default function AdminQuestionsPage() {
         onCancel={() => setShowClearSnapshotsConfirm(false)}
         onConfirm={() => void confirmClearSnapshots()}
       />
+
+      {/* ================================================================= */}
+      {/* MODAL: PREVIEW BANK SOAL (STUDENT VIEW)                           */}
+      {/* ================================================================= */}
+      {previewOpen &&
+        selectedExam &&
+        selectedExam.questions.length > 0 &&
+        (() => {
+          const total = selectedExam.questions.length;
+          const safeIdx = Math.max(0, Math.min(previewIdx, total - 1));
+          const q = selectedExam.questions[safeIdx];
+          const safeHtml = q.promptHtml ? sanitizeQuestionHtml(q.promptHtml) : '';
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Preview Bank Soal"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4"
+            >
+              <div className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl border border-slate-200 bg-slate-50 overflow-hidden">
+                {/* Preview Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
+                      Preview Bank Soal — {selectedExam.subject}
+                    </h2>
+                    <p className="text-xs text-slate-500 truncate">
+                      {selectedExam.title} · {total} butir soal
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewShowKey((v) => !v)}
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        previewShowKey
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {previewShowKey ? (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{previewShowKey ? 'Kunci Tampil' : 'Tampilkan Kunci'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen(false)}
+                      aria-label="Tutup preview bank soal"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Preview Body */}
+                <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    {/* Main Student-Like Card */}
+                    <section className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs sm:text-sm font-bold text-slate-900 tabular-nums">
+                            Soal {safeIdx + 1} / {total}
+                          </span>
+                          <span className="font-mono text-xs text-slate-500 tabular-nums">
+                            · Bobot {q.weight || 1}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewOpen(false);
+                            openEditQuestion(q);
+                          }}
+                          className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit Soal</span>
+                        </button>
+                      </div>
+
+                      {/* Prompt */}
+                      <div>
+                        {safeHtml ? (
+                          <div
+                            onClick={handleRichContentClick}
+                            className="rich-content overflow-x-auto text-sm sm:text-base font-medium leading-relaxed text-slate-900 [&_img]:cursor-zoom-in"
+                            dangerouslySetInnerHTML={{ __html: safeHtml }}
+                          />
+                        ) : (
+                          <p className="text-sm sm:text-base font-medium leading-relaxed text-slate-900">
+                            {q.prompt}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Options A-D */}
+                      <div className="space-y-2.5">
+                        {q.options.map((opt) => {
+                          const isKey =
+                            previewShowKey && opt.key === q.correctOption;
+                          const safeOptHtml = opt.html
+                            ? sanitizeQuestionHtml(opt.html)
+                            : '';
+                          return (
+                            <div
+                              key={opt.key}
+                              className={`flex items-start gap-3 rounded-xl border p-3.5 text-left ${
+                                isKey
+                                  ? 'border-emerald-400 bg-emerald-50/70 text-emerald-950'
+                                  : 'border-slate-200 bg-white text-slate-800'
+                              }`}
+                            >
+                              <span
+                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-mono text-sm font-bold ${
+                                  isKey
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {opt.key}
+                              </span>
+                              <div className="flex-1 min-w-0 text-sm sm:text-base leading-snug pt-0.5">
+                                {safeOptHtml ? (
+                                  <div
+                                    onClick={handleRichContentClick}
+                                    className="rich-content overflow-x-auto [&_img]:max-h-56 [&_img]:my-1.5 [&_img]:cursor-zoom-in"
+                                    dangerouslySetInnerHTML={{
+                                      __html: safeOptHtml,
+                                    }}
+                                  />
+                                ) : (
+                                  <span>{opt.text}</span>
+                                )}
+                              </div>
+                              {isKey && (
+                                <Check
+                                  className="h-4 w-4 shrink-0 text-emerald-700 mt-1.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Prev / Next Footer */}
+                      <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+                        <button
+                          type="button"
+                          disabled={safeIdx === 0}
+                          onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                          <span>Sebelumnya</span>
+                        </button>
+                        <span className="hidden sm:inline text-[11px] text-slate-500">
+                          Gunakan panah ← / → untuk berpindah · klik gambar untuk memperbesar
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeIdx >= total - 1}
+                          onClick={() =>
+                            setPreviewIdx((i) => Math.min(total - 1, i + 1))
+                          }
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                        >
+                          <span>Selanjutnya</span>
+                          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </section>
+
+                    {/* Right Sidebar Question Grid */}
+                    <aside className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                        <h3 className="font-display text-xs sm:text-sm font-bold text-slate-900">
+                          Nomor Soal
+                        </h3>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {qMediaCounts.images} gambar · {qMediaCounts.tables} tabel
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-6 sm:grid-cols-8 lg:grid-cols-5 gap-2 max-h-[360px] overflow-y-auto p-0.5">
+                        {selectedExam.questions.map((item, i) => {
+                          const isCurrent = i === safeIdx;
+                          const itemHasMedia =
+                            questionHasImage(item) || questionHasTable(item);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setPreviewIdx(i)}
+                              className={`relative h-9 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
+                                isCurrent
+                                  ? 'border-app-accent bg-app-accent'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {i + 1}
+                              {itemHasMedia && (
+                                <span
+                                  className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                                    isCurrent ? 'bg-white' : 'bg-app-accent'
+                                  }`}
+                                  title="Memuat gambar/tabel"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <p className="border-t border-slate-100 pt-2.5 text-[11px] text-slate-500 flex items-center gap-1.5">
+                        <span className="inline-block h-2 w-2 rounded-full bg-app-accent" />
+                        <span>Titik menandakan soal berisi gambar atau tabel</span>
+                      </p>
+                    </aside>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* Image Lightbox Modal */}
+      {zoomImageSrc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Perbesar gambar soal"
+          onClick={() => setZoomImageSrc(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setZoomImageSrc(null)}
+            aria-label="Tutup pratinjau gambar"
+            className="absolute top-4 right-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={zoomImageSrc}
+            alt="Pratinjau gambar soal diperbesar"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] max-w-[92vw] rounded-xl bg-white object-contain p-1 shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }
